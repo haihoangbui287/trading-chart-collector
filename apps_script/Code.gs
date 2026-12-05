@@ -19,6 +19,8 @@ const HEADER_ROW_MAP = {
   macro: 4,
 };
 
+const PLACEHOLDER_PREFIX = "REPLACE_WITH_";
+
 function getWebhookSecret_() {
   const prop = PropertiesService.getScriptProperties().getProperty("WEBHOOK_SECRET");
   if (prop && prop.trim() !== "") {
@@ -42,7 +44,7 @@ function doPost(e) {
     }
     const payload = JSON.parse(e.postData.contents);
     const expectedSecret = getWebhookSecret_();
-    if (!expectedSecret || expectedSecret === "REPLACE_WITH_YOUR_APPS_SCRIPT_SECRET") {
+    if (!expectedSecret || expectedSecret.indexOf(PLACEHOLDER_PREFIX) === 0) {
       return jsonOut_({ ok: false, error: "WEBHOOK_SECRET is not configured in Apps Script" });
     }
     if (payload.secret !== expectedSecret) {
