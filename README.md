@@ -28,21 +28,26 @@ Hệ thống tự động thu thập dữ liệu nến **OHLCV đa khung (`1H`, 
 
 ## 2. Hướng dẫn cài đặt chạy 24/24 trên GitHub (Miễn phí)
 
-### Bước 1: Tạo Google Service Account (chỉ làm 1 lần, ~3 phút)
-1. Truy cập [Google Cloud Console](https://console.cloud.google.com/) -> tạo mới một Project (ví dụ: `trading-charts-sync`).
-2. Vào **APIs & Services -> Library** -> tìm **Google Sheets API** -> bấm **Enable**.
-3. Vào **IAM & Admin -> Service Accounts** -> **Create Service Account** (đặt tên ví dụ `sheets-updater`).
-4. Sau khi tạo xong, bấm vào Service Account đó -> tab **Keys** -> **Add Key -> Create new key -> JSON** để tải file `.json` về máy.
-5. Mở file JSON vừa tải, copy địa chỉ `client_email` (dạng `sheets-updater@....iam.gserviceaccount.com`).
-6. Mở Google Sheet **[Theo dõi hiệu suất giao dịch Crypto & NVDA](https://docs.google.com/spreadsheets/d/1NJA45NXmJNivzWEpvs2mCLcVQkVEwDAaRSeZM7nXhe0/edit)** -> bấm **Chia sẻ (Share)** -> dán `client_email` ở trên với quyền **Người chỉnh sửa (Editor)**.
+Hệ thống hỗ trợ **2 cách kết nối** vào Google Sheet (ưu tiên **Cách 1** vì cực nhanh, không cần Google Cloud Console):
 
-### Bước 2: Đưa mã nguồn lên GitHub & Cấu hình Secrets
-1. Tạo một Repository mới trên GitHub (khuyên dùng **Public** để không giới hạn phút chạy GitHub Actions, hoặc **Private** với 2.000 phút miễn phí/tháng — script chạy ~720 phút/tháng).
-2. Đẩy toàn bộ thư mục này lên GitHub (`git init`, `git add .`, `git commit`, `git push` hoặc tải lên trực tiếp qua giao diện web GitHub).
-   > **Quan trọng:** Tuyệt đối **KHÔNG** commit file `service_account.json` hay `.env` lên GitHub (đã được chặn trong `.gitignore`).
-3. Trên GitHub Repository -> vào **Settings -> Secrets and variables -> Actions -> New repository secret**:
-   - Secret 1: `GOOGLE_SERVICE_ACCOUNT_JSON` -> dán **toàn bộ nội dung** file `.json` vừa tải ở Bước 1.
-   - Secret 2: `SPREADSHEET_ID` -> dán `1NJA45NXmJNivzWEpvs2mCLcVQkVEwDAaRSeZM7nXhe0`.
+### Cách 1: Google Apps Script Webhook *(Khuyên dùng — 1 phút, không cần Google Cloud Console)*
+1. Mở Google Sheet **[Theo dõi hiệu suất giao dịch Crypto & NVDA](https://docs.google.com/spreadsheets/d/1NJA45NXmJNivzWEpvs2mCLcVQkVEwDAaRSeZM7nXhe0/edit)** -> chọn **Tiện ích mở rộng (Extensions) -> Apps Script**.
+2. Dán toàn bộ nội dung file [`apps_script/Code.gs`](apps_script/Code.gs) vào trình soạn thảo Apps Script (thay dòng `"REPLACE_WITH_YOUR_APPS_SCRIPT_SECRET"` bằng một chuỗi mật khẩu bí mật của bạn, hoặc đặt trong *Project Settings -> Script Properties -> `WEBHOOK_SECRET`*).
+3. Bấm **Deploy (Triển khai) -> New deployment (Tùy chọn triển khai mới)**:
+   - Type: **Web app**
+   - Execute as: **Me**
+   - Who has access: **Anyone** *(đã được bảo vệ bằng `APPS_SCRIPT_SECRET` trong body JSON)*
+4. Bấm **Deploy** -> cấp quyền cho Google Sheet -> copy **Web app URL** (`https://script.google.com/macros/s/.../exec`).
+5. Trên GitHub Repository (`Settings -> Secrets and variables -> Actions`), thêm 2 Secrets:
+   - `APPS_SCRIPT_WEBHOOK_URL`: dán Web app URL vừa copy.
+   - `APPS_SCRIPT_SECRET`: chuỗi mật khẩu trùng khớp với trong `Code.gs`.
+
+### Cách 2: Google Service Account JSON *(Tùy chọn nâng cao qua Google Cloud Console)*
+1. Truy cập [Google Cloud Console](https://console.cloud.google.com/) -> tạo Project -> bật **Google Sheets API**.
+2. Vào **IAM & Admin -> Service Accounts** -> tạo Service Account -> tải **JSON Key** -> chia sẻ Google Sheet (quyền **Editor**) cho `client_email` trong file JSON.
+3. Trên GitHub Repository (`Settings -> Secrets and variables -> Actions`), thêm `GOOGLE_SERVICE_ACCOUNT_JSON` (toàn bộ nội dung JSON) và `SPREADSHEET_ID` (`1NJA45NXmJNivzWEpvs2mCLcVQkVEwDAaRSeZM7nXhe0`).
+
+> **Quan trọng:** Tuyệt đối **KHÔNG** commit file `service_account.json`, `.env`, hay chuỗi `WEBHOOK_SECRET` thật lên GitHub (nếu dùng repo Public).
 
 ### Bước 3: Kích hoạt GitHub Actions 24/24
 1. Vào tab **Actions** trên GitHub Repository -> bật workflow nếu GitHub hỏi.

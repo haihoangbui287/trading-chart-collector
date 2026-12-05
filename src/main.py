@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import time
 from datetime import datetime
@@ -27,6 +28,7 @@ from src.sheets.formatter import (
     build_macro_derivatives_rows,
     evaluate_active_orders,
 )
+from src.sheets.webhook_client import AppsScriptWebhookClient
 from src.utils.http import build_session
 
 logging.basicConfig(
@@ -102,12 +104,18 @@ def run_collection_cycle(
     sentiment = fetch_market_sentiment(session)
 
     client: GoogleSheetsClient | None = None
+    webhook_client: AppsScriptWebhookClient | None = None
     journal_rows: list[list[Any]] = journal_rows_override or []
     if not dry_run:
-        client = GoogleSheetsClient(config.spreadsheet_id)
-        client.ensure_tabs(config, force_format=init_format)
-        if not journal_rows:
-            journal_rows = client.read_journal_rows(config.journal_sheet_name)
+        if os.getenv("APPS_SCRIPT_WEBHOOK_URL", "").strip():
+            webhook_client = AppsScriptWebhookClient()
+            if not journal_rows:
+                journal_rows = webhook_client.read_journal_rows(config.journal_sheet_name)
+        else:
+            client = GoogleSheetsClient(config.spreadsheet_id)
+            client.ensure_tabs(config, force_format=init_format)
+            if not journal_rows:
+                journal_rows = client.read_journal_rows(config.journal_sheet_name)
 
     live_prices = {s.symbol: s.current_price for s in summaries}
     active_orders = evaluate_active_orders(journal_rows, live_prices)
@@ -146,11 +154,15 @@ def run_collection_cycle(
 
     sync_matrix = config.sync_matrix_prices if sync_matrix_override is None else sync_matrix_override
     matrix_updates: list[tuple[str, float]] = []
+    webhook_matrix_updates: list[dict[str, Any]] = []
     if sync_matrix:
         for asset in config.assets:
             if asset.matrix_row and asset.symbol in live_prices:
                 price = round(live_prices[asset.symbol], asset.price_decimals)
                 matrix_updates.append((f"'{config.matrix_sheet_name}'!B{asset.matrix_row}", price))
+                webhook_matrix_updates.append(
+                    {"sheet": config.matrix_sheet_name, "cell": f"B{asset.matrix_row}", "value": price}
+                )
 
     if export_batch_path is not None:
         from src.sheets.client import _col_letter
@@ -182,9 +194,18 @@ def run_collection_cycle(
         )
         logger.info("Dry-run complete. Snapshot written to %s", out_dir / "latest_snapshot.json")
     else:
-        assert client is not None
-        client.update_tabs(tab_payloads, matrix_price_updates=matrix_updates or None)
-        logger.info("Updated Google Sheet %s successfully.", config.spreadsheet_id)
+        if webhook_client is not None:
+            webhook_client.update_tabs(
+                config=config,
+                tab_payloads=tab_payloads,
+                init_format=init_format,
+                matrix_price_updates=webhook_matrix_updates or None,
+            )
+            logger.info("Updated Google Sheet via Apps Script Webhook successfully.")
+        else:
+            assert client is not None
+            client.update_tabs(tab_payloads, matrix_price_updates=matrix_updates or None)
+            logger.info("Updated Google Sheet %s successfully.", config.spreadsheet_id)
 
     return {
         "updated_at": updated_at_local,

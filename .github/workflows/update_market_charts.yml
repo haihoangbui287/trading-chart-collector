@@ -41,6 +41,8 @@ jobs:
 
       - name: Collect live OHLCV charts and update Google Sheet
         env:
+          APPS_SCRIPT_WEBHOOK_URL: ${{ secrets.APPS_SCRIPT_WEBHOOK_URL }}
+          APPS_SCRIPT_SECRET: ${{ secrets.APPS_SCRIPT_SECRET }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
           SYNC_MATRIX_PRICES: ${{ github.event.inputs.sync_matrix_prices || vars.SYNC_MATRIX_PRICES || 'false' }}
