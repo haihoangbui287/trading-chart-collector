@@ -146,6 +146,17 @@ function handleUpdateTabs_(ss, payload) {
         return copy;
       });
       sheet.getRange(1, 1, normalized.length, maxCols).setValues(normalized);
+      if (key === "summary") {
+        for (let r = 0; r < normalized.length; r++) {
+          if (String(normalized[r][0] || "").trim() === "Dòng" && r + 1 < normalized.length) {
+            const orderRowsCount = normalized.length - (r + 1);
+            if (orderRowsCount > 0 && maxCols >= 18) {
+              sheet.getRange(r + 2, 15, orderRowsCount, 4).setNumberFormat("0.00");
+            }
+            break;
+          }
+        }
+      }
     }
     updated.push(tabName);
   }
@@ -317,6 +328,7 @@ function refreshLivePrices() {
         const sym = String(row[2] || "").trim().toUpperCase();
         const status = String(row[5] || "").trim();
         if (!sym || (status !== "Đang mở" && status !== "Chờ khớp")) continue;
+        sheet.getRange(r + 1, 15, 1, 4).setNumberFormat("0.00");
         const live = prices[sym];
         if (live === undefined) continue;
 
