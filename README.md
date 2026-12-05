@@ -41,6 +41,7 @@ Hệ thống hỗ trợ **2 cách kết nối** vào Google Sheet (ưu tiên **C
 5. Trên GitHub Repository (`Settings -> Secrets and variables -> Actions`), thêm 2 Secrets:
    - `APPS_SCRIPT_WEBHOOK_URL`: dán Web app URL vừa copy.
    - `APPS_SCRIPT_SECRET`: chuỗi mật khẩu trùng khớp với trong `Code.gs`.
+6. *(Tùy chọn - Giá nhảy liên tục mỗi 1 phút trong Google Sheet)*: Trong trình soạn thảo Apps Script, chọn hàm **`setupLivePriceTrigger`** ở thanh công cụ phía trên và bấm **Run (Chạy)** 1 lần duy nhất -> Google Sheet sẽ tự cập nhật giá live và PnL các lệnh đang mở **mỗi 60 giây** 24/7, song song với GitHub Actions cập nhật toàn bộ đồ thị & chỉ báo kỹ thuật **mỗi 15 phút**.
 
 ### Cách 2: Google Service Account JSON *(Tùy chọn nâng cao qua Google Cloud Console)*
 1. Truy cập [Google Cloud Console](https://console.cloud.google.com/) -> tạo Project -> bật **Google Sheets API**.

@@ -2,9 +2,9 @@ name: 24/7 Market Chart Collector to Google Sheets
 
 on:
   schedule:
-    # Chay moi gio vao phut thu 05 UTC (tranh nghen hang doi GitHub luc :00)
+    # Chay moi 15 phut 24/7 (mien phi khong gioi han tren repo Public)
     # Bao gom day du cac moc dong nen 1H va 4H (03:00, 07:00, 11:00, 15:00, 19:00, 23:00 GMT+7)
-    - cron: "5 * * * *"
+    - cron: "*/15 * * * *"
   workflow_dispatch:
     inputs:
       sync_matrix_prices:

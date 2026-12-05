@@ -1,8 +1,11 @@
 /**
- * Google Apps Script Web App receiver for 24/7 Market Chart Collector.
- * Paste this file into: Google Sheet -> Extensions -> Apps Script -> Code.gs
- * Then set Script Property WEBHOOK_SECRET (or replace the fallback string below)
- * and Deploy -> New deployment -> Web app (Execute as: Me, Who has access: Anyone).
+ * Google Apps Script Web App receiver + 1-minute Live Price Ticker
+ * for 24/7 Market Chart Collector.
+ *
+ * 1) Paste into Google Sheet -> Extensions -> Apps Script -> Code.gs
+ * 2) Deploy -> New deployment -> Web app (Execute as: Me, Who has access: Anyone)
+ * 3) (Optional for 1-minute live price ticking inside Sheet):
+ *    Select `setupLivePriceTrigger` in the function dropdown and click Run once.
  */
 
 const TAB_COLORS = {
@@ -38,7 +41,9 @@ function doGet() {
 }
 
 function doPost(e) {
+  const lock = LockService.getScriptLock();
   try {
+    lock.waitLock(20000);
     if (!e || !e.postData || !e.postData.contents) {
       return jsonOut_({ ok: false, error: "Empty request body" });
     }
@@ -61,6 +66,10 @@ function doPost(e) {
     return jsonOut_({ ok: false, error: "Unknown action: " + payload.action });
   } catch (err) {
     return jsonOut_({ ok: false, error: String(err && err.stack ? err.stack : err) });
+  } finally {
+    try {
+      lock.releaseLock();
+    } catch (_) {}
   }
 }
 
@@ -152,4 +161,210 @@ function handleUpdateTabs_(ss, payload) {
 
   SpreadsheetApp.flush();
   return jsonOut_({ ok: true, updated_tabs: updated });
+}
+
+// =========================================================================
+// 1-MINUTE LIVE PRICE TICKER (runs directly inside Google Sheets 24/7)
+// =========================================================================
+
+function setupLivePriceTrigger() {
+  removeLivePriceTrigger();
+  ScriptApp.newTrigger("refreshLivePrices").timeBased().everyMinutes(1).create();
+  refreshLivePrices();
+}
+
+function removeLivePriceTrigger() {
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "refreshLivePrices") {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+}
+
+function fetchFastLivePrices_() {
+  const prices = {};
+
+  // 1. Crypto live spot (Binance Vision batch -> OKX fallback)
+  try {
+    const url =
+      "https://data-api.binance.vision/api/v3/ticker/price?symbols=" +
+      encodeURIComponent('["BTCUSDT","ETHUSDT","SOLUSDT","BNBUSDT"]');
+    const res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    if (res.getResponseCode() === 200) {
+      const arr = JSON.parse(res.getContentText());
+      for (let i = 0; i < arr.length; i++) {
+        const sym = String(arr[i].symbol || "").replace("USDT", "");
+        const p = Number(arr[i].price);
+        if (sym && !isNaN(p) && p > 0) prices[sym] = p;
+      }
+    }
+  } catch (_) {}
+
+  if (!prices.BTC) {
+    const okxMap = { BTC: "BTC-USDT", ETH: "ETH-USDT", SOL: "SOL-USDT", BNB: "BNB-USDT" };
+    for (const sym of Object.keys(okxMap)) {
+      try {
+        const res = UrlFetchApp.fetch(
+          "https://www.okx.com/api/v5/market/ticker?instId=" + okxMap[sym],
+          { muteHttpExceptions: true }
+        );
+        if (res.getResponseCode() === 200) {
+          const d = JSON.parse(res.getContentText()).data || [];
+          if (d.length > 0 && d[0].last) prices[sym] = Number(d[0].last);
+        }
+      } catch (_) {}
+    }
+  }
+
+  // 2. US Stocks via Yahoo Finance Spark (Mon-Fri only so weekend keeps latest AH close)
+  const utcDay = new Date().getUTCDay();
+  if (utcDay >= 1 && utcDay <= 5) {
+    try {
+      const yUrl =
+        "https://query1.finance.yahoo.com/v8/finance/spark?symbols=NVDA,GOOGL,AVGO,MSFT&range=1d&interval=5m";
+      const res = UrlFetchApp.fetch(yUrl, {
+        muteHttpExceptions: true,
+        headers: { "User-Agent": "Mozilla/5.0" },
+      });
+      if (res.getResponseCode() === 200) {
+        const data = JSON.parse(res.getContentText());
+        for (const sym of ["NVDA", "GOOGL", "AVGO", "MSFT"]) {
+          const item = data[sym];
+          if (item && Array.isArray(item.close)) {
+            for (let j = item.close.length - 1; j >= 0; j--) {
+              if (item.close[j] !== null && item.close[j] !== undefined) {
+                prices[sym] = Number(item.close[j]);
+                break;
+              }
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 3. VN Stock (FPT) via DNSE (Mon-Fri)
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const fromSec = nowSec - 5 * 86400;
+      const fptUrl =
+        "https://api.dnse.com.vn/chart-api/v2/ohlcs/stock?from=" +
+        fromSec +
+        "&to=" +
+        nowSec +
+        "&symbol=FPT&resolution=1H";
+      const res = UrlFetchApp.fetch(fptUrl, { muteHttpExceptions: true });
+      if (res.getResponseCode() === 200) {
+        const d = JSON.parse(res.getContentText());
+        if (Array.isArray(d.c) && d.c.length > 0) {
+          const rawC = Number(d.c[d.c.length - 1]);
+          prices.FPT = rawC < 1000 ? Math.round(rawC * 1000) : rawC;
+        }
+      }
+    } catch (_) {}
+  }
+
+  return prices;
+}
+
+function parseNum_(v) {
+  if (typeof v === "number") return v;
+  if (v === null || v === undefined || v === "") return NaN;
+  let s = String(v).trim().replace(/[$đ\s]/g, "");
+  if (!s) return NaN;
+  if (s.indexOf(",") >= 0 && s.indexOf(".") >= 0) {
+    s = s.lastIndexOf(",") > s.lastIndexOf(".") ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "");
+  } else if (s.indexOf(",") >= 0) {
+    const parts = s.split(",");
+    s = parts.length === 2 && parts[1].length <= 2 ? s.replace(",", ".") : s.replace(/,/g, "");
+  }
+  return Number(s);
+}
+
+function refreshLivePrices() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return;
+  try {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss.getSheetByName("Tom tat Gemini");
+    if (!sheet) return;
+
+    const prices = fetchFastLivePrices_();
+    if (Object.keys(prices).length === 0) return;
+
+    const tz = ss.getSpreadsheetTimeZone() || "Asia/Bangkok";
+    const nowStr = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd HH:mm:ss");
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 6) return;
+
+    const values = sheet.getRange(1, 1, lastRow, 26).getValues();
+    let section2HeaderIdx = -1;
+
+    for (let r = 5; r < values.length; r++) {
+      const colA = String(values[r][0] || "").trim();
+      if (colA === "Dòng") {
+        section2HeaderIdx = r;
+        break;
+      }
+      if (prices[colA] !== undefined) {
+        sheet.getRange(r + 1, 3).setValue(Number(prices[colA].toFixed(colA === "FPT" ? 0 : 2)));
+      }
+    }
+
+    if (section2HeaderIdx >= 0) {
+      for (let r = section2HeaderIdx + 1; r < values.length; r++) {
+        const row = values[r];
+        const sym = String(row[2] || "").trim().toUpperCase();
+        const status = String(row[5] || "").trim();
+        if (!sym || (status !== "Đang mở" && status !== "Chờ khớp")) continue;
+        const live = prices[sym];
+        if (live === undefined) continue;
+
+        const dir = String(row[4] || "").toLowerCase();
+        const isShort = dir.indexOf("short") >= 0;
+        const entry = parseNum_(row[6]);
+        const sl = parseNum_(row[7]);
+        const tp1 = parseNum_(row[8]);
+        const tp2 = parseNum_(row[9]);
+        const cap = parseNum_(row[10]);
+
+        sheet.getRange(r + 1, 12).setValue(Number(live.toFixed(2)));
+        if (!isNaN(entry) && entry > 0) {
+          const distEntry = ((live - entry) / entry) * 100.0;
+          sheet.getRange(r + 1, 15).setValue(Number(distEntry.toFixed(2)));
+          const slDist = !isNaN(sl) ? Math.abs(sl - entry) : NaN;
+          if (status === "Đang mở") {
+            const move = isShort ? entry - live : live - entry;
+            if (!isNaN(cap)) sheet.getRange(r + 1, 13).setValue(Number((cap * (move / entry)).toFixed(2)));
+            if (!isNaN(slDist) && slDist > 0) sheet.getRange(r + 1, 14).setValue(Number((move / slDist).toFixed(2)));
+            const dSl = !isNaN(sl) ? (isShort ? ((sl - live) / live) * 100 : ((live - sl) / live) * 100) : NaN;
+            const dTp1 = !isNaN(tp1) ? (isShort ? ((live - tp1) / live) * 100 : ((tp1 - live) / live) * 100) : NaN;
+            const dTp2 = !isNaN(tp2) ? (isShort ? ((live - tp2) / live) * 100 : ((tp2 - live) / live) * 100) : NaN;
+            if (!isNaN(dSl)) sheet.getRange(r + 1, 16).setValue(Number(dSl.toFixed(2)));
+            if (!isNaN(dTp1)) sheet.getRange(r + 1, 17).setValue(Number(dTp1.toFixed(2)));
+            if (!isNaN(dTp2)) sheet.getRange(r + 1, 18).setValue(Number(dTp2.toFixed(2)));
+
+            let alert = "Theo dõi bình thường";
+            if (!isNaN(dSl) && dSl <= 0) alert = "CẢNH BÁO: Giá đã chạm/vượt SL!";
+            else if (!isNaN(dSl) && dSl <= 1.5) alert = "Cảnh báo: Chỉ cách SL " + dSl.toFixed(2) + "%";
+            else if (!isNaN(dTp1) && dTp1 <= 0) alert = "TÍN HIỆU: Đã chạm vùng TP1 (Chốt 50% + BE)";
+            else if (!isNaN(dTp2) && dTp2 <= 0) alert = "TÍN HIỆU: Đã chạm vùng TP2!";
+            sheet.getRange(r + 1, 19).setValue(alert);
+          } else {
+            const hit = (isShort && live >= entry) || (!isShort && live <= entry);
+            sheet
+              .getRange(r + 1, 19)
+              .setValue(hit ? "CHÚ Ý: Giá đã chạm vùng Entry chờ khớp!" : "Cách Entry " + Math.abs(distEntry).toFixed(2) + "%");
+          }
+        }
+      }
+    }
+
+    sheet.getRange(1, 18).setValue("Giá Live: " + nowStr + " GMT+7");
+    SpreadsheetApp.flush();
+  } finally {
+    try {
+      lock.releaseLock();
+    } catch (_) {}
+  }
 }
