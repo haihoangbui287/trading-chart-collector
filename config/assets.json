@@ -1,0 +1,190 @@
+{
+  "spreadsheet_id": "1NJA45NXmJNivzWEpvs2mCLcVQkVEwDAaRSeZM7nXhe0",
+  "timezone": "Asia/Bangkok",
+  "fixed_risk_usd": 100.0,
+  "sync_matrix_prices": false,
+  "matrix_sheet_name": "Ma tran & Phan bien",
+  "journal_sheet_name": "Nhat ky Lenh",
+  "tabs": {
+    "summary": "Tom tat Gemini",
+    "indicators": "Du lieu Do thi",
+    "candles": "Nen Lich su",
+    "macro": "Vi mo & Derivatives"
+  },
+  "timeframe_weights": {
+    "1M": 0.20,
+    "1W": 0.30,
+    "1D": 0.30,
+    "4H": 0.20
+  },
+  "history_bars_export": {
+    "1H": 24,
+    "4H": 18,
+    "1D": 15
+  },
+  "macro_history_bars_export": {
+    "1D": 12
+  },
+  "assets": [
+    {
+      "symbol": "BTC",
+      "name": "Bitcoin",
+      "category": "crypto",
+      "currency": "USD",
+      "binance_symbol": "BTCUSDT",
+      "okx_spot": "BTC-USDT",
+      "okx_swap": "BTC-USDT-SWAP",
+      "yahoo_symbol": "BTC-USD",
+      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 6
+    },
+    {
+      "symbol": "ETH",
+      "name": "Ethereum",
+      "category": "crypto",
+      "currency": "USD",
+      "binance_symbol": "ETHUSDT",
+      "okx_spot": "ETH-USDT",
+      "okx_swap": "ETH-USDT-SWAP",
+      "yahoo_symbol": "ETH-USD",
+      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 7
+    },
+    {
+      "symbol": "SOL",
+      "name": "Solana",
+      "category": "crypto",
+      "currency": "USD",
+      "binance_symbol": "SOLUSDT",
+      "okx_spot": "SOL-USDT",
+      "okx_swap": "SOL-USDT-SWAP",
+      "yahoo_symbol": "SOL-USD",
+      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 8
+    },
+    {
+      "symbol": "BNB",
+      "name": "BNB",
+      "category": "crypto",
+      "currency": "USD",
+      "binance_symbol": "BNBUSDT",
+      "okx_spot": "BNB-USDT",
+      "okx_swap": "BNB-USDT-SWAP",
+      "yahoo_symbol": "BNB-USD",
+      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 9
+    },
+    {
+      "symbol": "NVDA",
+      "name": "NVIDIA Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "NVDA",
+      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 10
+    },
+    {
+      "symbol": "GOOGL",
+      "name": "Alphabet Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "GOOGL",
+      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 11
+    },
+    {
+      "symbol": "AVGO",
+      "name": "Broadcom Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "AVGO",
+      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 12
+    },
+    {
+      "symbol": "MSFT",
+      "name": "Microsoft Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "MSFT",
+      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 13
+    },
+    {
+      "symbol": "FPT",
+      "name": "CTCP FPT (HOSE)",
+      "category": "vn_stock",
+      "currency": "VND",
+      "vn_symbol": "FPT",
+      "yahoo_symbol": "FPT.VN",
+      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 0,
+      "matrix_row": 14
+    }
+  ],
+  "macro_assets": [
+    {
+      "symbol": "DXY",
+      "name": "US Dollar Index",
+      "category": "macro_yahoo",
+      "currency": "PTS",
+      "yahoo_symbol": "DX-Y.NYB",
+      "timeframes": ["1H", "4H", "1D", "1W"],
+      "price_decimals": 3
+    },
+    {
+      "symbol": "US10Y",
+      "name": "US 10Y Treasury Yield (%)",
+      "category": "macro_yahoo",
+      "currency": "%",
+      "yahoo_symbol": "^TNX",
+      "timeframes": ["1H", "4H", "1D", "1W"],
+      "price_decimals": 3
+    },
+    {
+      "symbol": "NASDAQ",
+      "name": "Nasdaq Composite",
+      "category": "macro_yahoo",
+      "currency": "PTS",
+      "yahoo_symbol": "^IXIC",
+      "timeframes": ["1H", "4H", "1D", "1W"],
+      "price_decimals": 2
+    },
+    {
+      "symbol": "SP500",
+      "name": "S&P 500 Index",
+      "category": "macro_yahoo",
+      "currency": "PTS",
+      "yahoo_symbol": "^GSPC",
+      "timeframes": ["1H", "4H", "1D", "1W"],
+      "price_decimals": 2
+    },
+    {
+      "symbol": "VIX",
+      "name": "CBOE Volatility Index",
+      "category": "macro_yahoo",
+      "currency": "PTS",
+      "yahoo_symbol": "^VIX",
+      "timeframes": ["1H", "4H", "1D", "1W"],
+      "price_decimals": 2
+    },
+    {
+      "symbol": "VNINDEX",
+      "name": "VN-Index (HOSE)",
+      "category": "vn_index",
+      "currency": "PTS",
+      "vn_symbol": "VNINDEX",
+      "yahoo_symbol": "^VNINDEX.VN",
+      "timeframes": ["1H", "4H", "1D", "1W"],
+      "price_decimals": 2
+    }
+  ]
+}

@@ -1,0 +1,178 @@
+"""Domain models for OHLCV series, technical indicators, derivatives, and sheet outputs."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import pandas as pd
+
+
+@dataclass
+class OHLCVSeries:
+    """Standardized OHLCV candlestick dataset for one (asset, timeframe)."""
+
+    symbol: str
+    timeframe: str
+    source: str
+    df: pd.DataFrame  # Columns: open_time, close_time, open, high, low, close, volume, is_closed
+    market_state: str = "24/7"
+    latest_quote_price: float | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class TimeframeSnapshot:
+    """Computed technical indicator snapshot and scoring for a single timeframe."""
+
+    symbol: str
+    name: str
+    category: str
+    currency: str
+    timeframe: str
+    source: str
+    market_state: str
+    candle_time_local: str
+    candle_status: str  # "Đã đóng" | "Đang chạy"
+    open: float
+    high: float
+    low: float
+    close: float
+    prev_close: float | None
+    change_pct: float | None
+    volume: float
+    vol_ratio: float | None
+    ema7: float | None
+    ema20: float | None
+    ema50: float | None
+    ema200: float | None
+    sma20: float | None
+    pct_vs_ema20: float | None
+    pct_vs_ema50: float | None
+    pct_vs_ema200: float | None
+    ma_alignment: str
+    rsi14: float | None
+    rsi14_prev: float | None
+    rsi_status: str
+    stoch_k: float | None
+    stoch_d: float | None
+    macd: float | None
+    macd_signal: float | None
+    macd_hist: float | None
+    macd_state: str
+    bb_upper: float | None
+    bb_mid: float | None
+    bb_lower: float | None
+    bb_width_pct: float | None
+    bb_pct_b: float | None
+    atr14: float | None
+    atr_pct: float | None
+    adx14: float | None
+    plus_di: float | None
+    minus_di: float | None
+    pivot: float | None
+    r1: float | None
+    s1: float | None
+    r2: float | None
+    s2: float | None
+    swing_high_20: float | None
+    swing_low_20: float | None
+    swing_high_50: float | None
+    swing_low_50: float | None
+    candle_pattern: str
+    structure: str
+    tf_score: float
+    signal_summary: str
+    last_closed_close: float | None = None
+    last_closed_rsi14: float | None = None
+    last_closed_time_local: str = ""
+    history_df: pd.DataFrame | None = None
+
+
+@dataclass
+class AssetSummary:
+    """Multi-timeframe confluence summary and $100 fixed-risk trade sizing for one asset."""
+
+    symbol: str
+    name: str
+    category: str
+    currency: str
+    current_price: float
+    change_1h_pct: float | None
+    change_1d_pct: float | None
+    score_1m: float | None
+    score_1w: float | None
+    score_1d: float | None
+    score_4h: float | None
+    score_1h: float | None
+    weighted_score: float
+    rating_5_tier: str
+    trigger_1h: str
+    rsi_4h: float | None
+    rsi_1d: float | None
+    ema20_4h: float | None
+    ema50_4h: float | None
+    atr_4h_pct: float | None
+    support_near: float | None
+    resistance_near: float | None
+    suggested_sl_pct: float | None
+    suggested_position_usd: float | None
+    tp1_price: float | None
+    tp2_price: float | None
+    alerts: str
+    source_summary: str
+
+
+@dataclass
+class CryptoDerivativesSnapshot:
+    """Perpetual futures and sentiment metrics for a crypto asset."""
+
+    symbol: str
+    source: str
+    mark_price: float | None
+    index_price: float | None
+    basis_pct: float | None
+    funding_rate_pct: float | None
+    annualized_funding_pct: float | None
+    open_interest_coins: float | None
+    open_interest_usd: float | None
+    long_short_ratio: float | None
+    taker_buy_sell_ratio: float | None
+    sentiment_note: str
+
+
+@dataclass
+class MarketSentimentSnapshot:
+    """Global crypto sentiment metrics (Fear & Greed + BTC Dominance)."""
+
+    fear_greed_value: int | None
+    fear_greed_label: str
+    btc_dominance_pct: float | None
+    eth_dominance_pct: float | None
+    total_mcap_usd_b: float | None
+    source: str
+
+
+@dataclass
+class ActiveOrderStatus:
+    """Live tracking status for an open or pending order read from 'Nhat ky Lenh'."""
+
+    row_num: int
+    order_time: str
+    symbol: str
+    timeframe: str
+    direction: str
+    status: str
+    entry: float
+    sl: float
+    tp1: float | None
+    tp2: float | None
+    capital_usd: float | None
+    live_price: float | None
+    unrealized_pnl_usd: float | None
+    unrealized_r: float | None
+    dist_to_entry_pct: float | None
+    dist_to_sl_pct: float | None
+    dist_to_tp1_pct: float | None
+    dist_to_tp2_pct: float | None
+    alert: str

@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets & local credentials (NEVER commit!)
+.env
+credentials.json
+service_account.json
+*service-account*.json
+*.pem
+
+# Local outputs & logs
+output/
+logs/
+*.log
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,52 @@
+name: 24/7 Market Chart Collector to Google Sheets
+
+on:
+  schedule:
+    # Chay moi gio vao phut thu 05 UTC (tranh nghen hang doi GitHub luc :00)
+    # Bao gom day du cac moc dong nen 1H va 4H (03:00, 07:00, 11:00, 15:00, 19:00, 23:00 GMT+7)
+    - cron: "5 * * * *"
+  workflow_dispatch:
+    inputs:
+      sync_matrix_prices:
+        description: "Dong bo them gia hien tai vao cot B tab Ma tran & Phan bien (true/false)"
+        required: false
+        default: "false"
+      init_format:
+        description: "Ap dung lai dinh dang tieu de cho 4 tab du lieu (true/false)"
+        required: false
+        default: "false"
+
+concurrency:
+  group: market-chart-updater
+  cancel-in-progress: false
+
+jobs:
+  collect-and-update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Collect live OHLCV charts and update Google Sheet
+        env:
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          SPREADSHEET_ID: ${{ secrets.SPREADSHEET_ID }}
+          SYNC_MATRIX_PRICES: ${{ github.event.inputs.sync_matrix_prices || vars.SYNC_MATRIX_PRICES || 'false' }}
+        run: |
+          FLAGS=""
+          if [ "${{ github.event.inputs.init_format }}" = "true" ]; then
+            FLAGS="--init-format"
+          fi
+          python -m src.main $FLAGS
