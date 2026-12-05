@@ -372,11 +372,58 @@ function refreshLivePrices() {
       }
     }
 
-    sheet.getRange(1, 18).setValue("Giá Live: " + nowStr + " GMT+7");
+    const prevR1 = String(values[0][17] || "");
+    const chartMatch = prevR1.match(/(?:Cập nhật|Đồ thị):\s*([0-9\-:\s]+GMT\+7)/);
+    const shortNow = Utilities.formatDate(new Date(), tz, "HH:mm:ss");
+    const chartSuffix = chartMatch ? " | Đồ thị: " + chartMatch[1].trim() : "";
+    sheet.getRange(1, 18).setValue("Giá Live: " + shortNow + chartSuffix);
     SpreadsheetApp.flush();
   } finally {
     try {
       lock.releaseLock();
     } catch (_) {}
   }
+}
+
+// =========================================================================
+// RELIABLE 15-MIN GITHUB ACTIONS DISPATCHER (bypasses GitHub cron delays)
+// Set Script Property GITHUB_PAT (Fine-grained token: Actions Write on repo)
+// then run setup15MinGitHubTrigger() once.
+// =========================================================================
+
+function setup15MinGitHubTrigger() {
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "triggerGitHubCharts") {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+  ScriptApp.newTrigger("triggerGitHubCharts").timeBased().everyMinutes(15).create();
+  triggerGitHubCharts();
+}
+
+function triggerGitHubCharts() {
+  const props = PropertiesService.getScriptProperties();
+  const pat = (props.getProperty("GITHUB_PAT") || "").trim();
+  const repo = (props.getProperty("GITHUB_REPO") || "haihoangbui287/trading-chart-collector").trim();
+  if (!pat) {
+    Logger.log("GITHUB_PAT is not set in Script Properties; skipping GitHub dispatch.");
+    return;
+  }
+  const url =
+    "https://api.github.com/repos/" +
+    repo +
+    "/actions/workflows/update_market_charts.yml/dispatches";
+  const res = UrlFetchApp.fetch(url, {
+    method: "post",
+    contentType: "application/json",
+    muteHttpExceptions: true,
+    headers: {
+      Authorization: "Bearer " + pat,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    payload: JSON.stringify({ ref: "main" }),
+  });
+  Logger.log("GitHub dispatch HTTP " + res.getResponseCode() + ": " + res.getContentText());
 }
