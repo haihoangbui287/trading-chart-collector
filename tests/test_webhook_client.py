@@ -56,6 +56,29 @@ class TestAppsScriptWebhookClient(unittest.TestCase):
             client._post({"action": "update_tabs"})
         self.assertIn("Anyone", str(ctx.exception))
 
+    @patch("src.sheets.webhook_client.time.sleep")
+    @patch("src.sheets.webhook_client.requests.post")
+    def test_retries_on_apps_script_lock_timeout(self, mock_post: MagicMock, _mock_sleep: MagicMock) -> None:
+        resp_lock = MagicMock()
+        resp_lock.headers = {"Content-Type": "application/json"}
+        resp_lock.text = '{"ok": false}'
+        resp_lock.json.return_value = {"ok": False, "error": "Exception: Lock timeout: another process was holding the lock."}
+
+        resp_ok = MagicMock()
+        resp_ok.headers = {"Content-Type": "application/json"}
+        resp_ok.text = '{"ok": true}'
+        resp_ok.json.return_value = {"ok": True, "updated_tabs": ["Tom tat Gemini"]}
+
+        mock_post.side_effect = [resp_lock, resp_ok]
+        client = AppsScriptWebhookClient(
+            webhook_url="https://script.google.com/macros/s/test/exec",
+            secret="super-secret",
+            retry_delay_sec=0.01,
+        )
+        res = client._post({"action": "update_tabs"})
+        self.assertTrue(res["ok"])
+        self.assertEqual(mock_post.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

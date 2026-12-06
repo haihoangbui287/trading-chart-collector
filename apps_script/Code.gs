@@ -41,9 +41,8 @@ function doGet() {
 }
 
 function doPost(e) {
-  const lock = LockService.getScriptLock();
+  let lock = null;
   try {
-    lock.waitLock(20000);
     if (!e || !e.postData || !e.postData.contents) {
       return jsonOut_({ ok: false, error: "Empty request body" });
     }
@@ -56,6 +55,9 @@ function doPost(e) {
       return jsonOut_({ ok: false, error: "Unauthorized: invalid secret" });
     }
 
+    lock = LockService.getScriptLock();
+    lock.waitLock(25000);
+
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     if (payload.action === "read_journal") {
       return handleReadJournal_(ss, payload.journal_sheet_name || "Nhat ky Lenh");
@@ -67,9 +69,11 @@ function doPost(e) {
   } catch (err) {
     return jsonOut_({ ok: false, error: String(err && err.stack ? err.stack : err) });
   } finally {
-    try {
-      lock.releaseLock();
-    } catch (_) {}
+    if (lock) {
+      try {
+        lock.releaseLock();
+      } catch (_) {}
+    }
   }
 }
 
@@ -293,15 +297,16 @@ function parseNum_(v) {
 }
 
 function refreshLivePrices() {
+  // Fetch external APIs BEFORE acquiring lock so slow network responses never block doPost().
+  const prices = fetchFastLivePrices_();
+  if (Object.keys(prices).length === 0) return;
+
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return;
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const sheet = ss.getSheetByName("Tom tat Gemini");
     if (!sheet) return;
-
-    const prices = fetchFastLivePrices_();
-    if (Object.keys(prices).length === 0) return;
 
     const tz = ss.getSpreadsheetTimeZone() || "Asia/Bangkok";
     const nowStr = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd HH:mm:ss");

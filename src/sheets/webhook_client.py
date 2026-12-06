@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any
 
 import requests
@@ -21,10 +22,14 @@ class AppsScriptWebhookClient:
         webhook_url: str | None = None,
         secret: str | None = None,
         timeout: float = 45.0,
+        max_attempts: int = 3,
+        retry_delay_sec: float = 5.0,
     ) -> None:
         self.webhook_url = (webhook_url or os.getenv("APPS_SCRIPT_WEBHOOK_URL", "")).strip()
         self.secret = (secret or os.getenv("APPS_SCRIPT_SECRET", "")).strip()
         self.timeout = timeout
+        self.max_attempts = max(1, max_attempts)
+        self.retry_delay_sec = retry_delay_sec
         if not self.webhook_url:
             raise ValueError("Missing APPS_SCRIPT_WEBHOOK_URL")
         if not self.secret:
@@ -32,18 +37,39 @@ class AppsScriptWebhookClient:
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
         payload = {"secret": self.secret, **body}
-        resp = requests.post(self.webhook_url, json=payload, timeout=self.timeout, allow_redirects=True)
-        resp.raise_for_status()
-        content_type = resp.headers.get("Content-Type", "")
-        if "html" in content_type.lower() and not resp.text.lstrip().startswith("{"):
-            raise RuntimeError(
-                "Apps Script returned HTML instead of JSON. Check Web App deployment setting "
-                "'Who has access' is set to 'Anyone'."
-            )
-        data = resp.json()
-        if not data.get("ok"):
-            raise RuntimeError(f"Apps Script webhook error: {data.get('error', data)}")
-        return data
+        last_err: Exception | None = None
+
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                resp = requests.post(self.webhook_url, json=payload, timeout=self.timeout, allow_redirects=True)
+                resp.raise_for_status()
+                content_type = resp.headers.get("Content-Type", "")
+                if "html" in content_type.lower() and not resp.text.lstrip().startswith("{"):
+                    raise RuntimeError(
+                        "Apps Script returned HTML instead of JSON. Check Web App deployment setting "
+                        "'Who has access' is set to 'Anyone'."
+                    )
+                data = resp.json()
+                if data.get("ok"):
+                    return data
+
+                err_msg = str(data.get("error", data))
+                if "Lock timeout" in err_msg and attempt < self.max_attempts:
+                    wait = self.retry_delay_sec * attempt
+                    logger.warning("Apps Script lock busy (attempt %d/%d); retrying in %.0fs", attempt, self.max_attempts, wait)
+                    time.sleep(wait)
+                    continue
+                raise RuntimeError(f"Apps Script webhook error: {err_msg}")
+            except requests.RequestException as exc:
+                last_err = exc
+                if attempt < self.max_attempts:
+                    wait = self.retry_delay_sec * attempt
+                    logger.warning("Apps Script HTTP error (%s); retrying in %.0fs", exc, wait)
+                    time.sleep(wait)
+                    continue
+                raise
+
+        raise RuntimeError(f"Apps Script webhook failed after {self.max_attempts} attempts: {last_err}")
 
     def read_journal_rows(self, journal_sheet_name: str) -> list[list[Any]]:
         """Read open/pending order rows from 'Nhat ky Lenh' via Apps Script."""
