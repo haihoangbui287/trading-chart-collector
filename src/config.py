@@ -55,11 +55,13 @@ class AppConfig:
     spreadsheet_id: str
     timezone: str
     fixed_risk_usd: float
+    short_fixed_risk_usd: float
     sync_matrix_prices: bool
     matrix_sheet_name: str
     journal_sheet_name: str
     tabs: dict[str, str]
     timeframe_weights: dict[str, float]
+    short_timeframe_weights: dict[str, float]
     history_bars_export: dict[str, int]
     macro_history_bars_export: dict[str, int]
     assets: tuple[AssetConfig, ...]
@@ -98,17 +100,23 @@ def load_config(config_path: Path | None = None) -> AppConfig:
     spreadsheet_id = os.getenv("SPREADSHEET_ID", "").strip() or raw["spreadsheet_id"]
     fixed_risk_env = os.getenv("FIXED_RISK_USD", "").strip()
     fixed_risk_usd = float(fixed_risk_env) if fixed_risk_env else float(raw.get("fixed_risk_usd", 100.0))
+    short_fixed_risk_usd = float(raw.get("short_fixed_risk_usd", 50.0))
     sync_matrix = _parse_bool_env("SYNC_MATRIX_PRICES", bool(raw.get("sync_matrix_prices", False)))
 
     return AppConfig(
         spreadsheet_id=spreadsheet_id,
         timezone=raw.get("timezone", "Asia/Bangkok"),
         fixed_risk_usd=fixed_risk_usd,
+        short_fixed_risk_usd=short_fixed_risk_usd,
         sync_matrix_prices=sync_matrix,
         matrix_sheet_name=raw.get("matrix_sheet_name", "Ma tran & Phan bien"),
         journal_sheet_name=raw.get("journal_sheet_name", "Nhat ky Lenh"),
         tabs=dict(raw["tabs"]),
         timeframe_weights={k: float(v) for k, v in raw["timeframe_weights"].items()},
+        short_timeframe_weights={
+            k: float(v)
+            for k, v in raw.get("short_timeframe_weights", {"1H": 0.40, "30M": 0.30, "15M": 0.30}).items()
+        },
         history_bars_export={k: int(v) for k, v in raw["history_bars_export"].items()},
         macro_history_bars_export={k: int(v) for k, v in raw["macro_history_bars_export"].items()},
         assets=tuple(AssetConfig.from_dict(a) for a in raw["assets"]),

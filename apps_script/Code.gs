@@ -10,6 +10,7 @@
 
 const TAB_COLORS = {
   summary: "#1A73E8",
+  short_tf: "#008CBF",
   indicators: "#219687",
   candles: "#F5A623",
   macro: "#7A40C7",
@@ -17,6 +18,7 @@ const TAB_COLORS = {
 
 const HEADER_ROW_MAP = {
   summary: 5,
+  short_tf: 5,
   indicators: 1,
   candles: 1,
   macro: 4,
@@ -120,13 +122,18 @@ function handleUpdateTabs_(ss, payload) {
       createdNow = true;
     }
 
+    const maxCols = rows.length > 0 ? Math.max(...rows.map((r) => r.length)) : 20;
+    if (sheet.getMaxColumns() < maxCols) {
+      sheet.insertColumnsAfter(sheet.getMaxColumns(), maxCols - sheet.getMaxColumns());
+    }
+
     const key = tabKeys[tabName] || "";
     if ((createdNow || initFormat) && key) {
       if (TAB_COLORS[key]) {
         sheet.setTabColor(TAB_COLORS[key]);
       }
       const headerRow = HEADER_ROW_MAP[key] || 1;
-      const colCount = rows.length > 0 ? Math.max(...rows.map((r) => r.length)) : 20;
+      const colCount = maxCols;
       if (colCount > 0) {
         sheet.setFrozenRows(headerRow);
         const headerRange = sheet.getRange(headerRow, 1, 1, colCount);
@@ -142,7 +149,6 @@ function handleUpdateTabs_(ss, payload) {
 
     sheet.clearContents();
     if (rows.length > 0) {
-      const maxCols = Math.max(...rows.map((r) => r.length));
       const normalized = rows.map((r) => {
         if (r.length === maxCols) return r;
         const copy = r.slice();
@@ -153,7 +159,13 @@ function handleUpdateTabs_(ss, payload) {
       if (key === "summary") {
         for (let r = 0; r < normalized.length; r++) {
           if (String(normalized[r][0] || "").trim() === "Dòng" && r + 1 < normalized.length) {
-            const orderRowsCount = normalized.length - (r + 1);
+            let orderEnd = r + 1;
+            while (orderEnd < normalized.length) {
+              const firstVal = String(normalized[orderEnd][0] || "").trim();
+              if (!firstVal || firstVal.indexOf("3.") === 0 || firstVal.indexOf("4.") === 0) break;
+              orderEnd++;
+            }
+            const orderRowsCount = orderEnd - (r + 1);
             if (orderRowsCount > 0 && maxCols >= 18) {
               sheet.getRange(r + 2, 15, orderRowsCount, 4).setNumberFormat("0.00");
             }
@@ -330,6 +342,8 @@ function refreshLivePrices() {
     if (section2HeaderIdx >= 0) {
       for (let r = section2HeaderIdx + 1; r < values.length; r++) {
         const row = values[r];
+        const firstCol = String(row[0] || "").trim();
+        if (firstCol.indexOf("3.") === 0 || firstCol.indexOf("4.") === 0) break;
         const sym = String(row[2] || "").trim().toUpperCase();
         const status = String(row[5] || "").trim();
         if (!sym || (status !== "Đang mở" && status !== "Chờ khớp")) continue;
@@ -382,6 +396,23 @@ function refreshLivePrices() {
     const shortNow = Utilities.formatDate(new Date(), tz, "HH:mm:ss");
     const chartSuffix = chartMatch ? " | Đồ thị: " + chartMatch[1].trim() : "";
     sheet.getRange(1, 18).setValue("Giá Live: " + shortNow + chartSuffix);
+
+    const shortSheet = ss.getSheetByName("Khung ngan 15p-30p-1H");
+    if (shortSheet && shortSheet.getLastRow() >= 6) {
+      const sLast = shortSheet.getLastRow();
+      const sVals = shortSheet.getRange(1, 1, sLast, 18).getValues();
+      for (let r = 5; r < sVals.length; r++) {
+        const sym = String(sVals[r][0] || "").trim();
+        if (prices[sym] !== undefined) {
+          shortSheet.getRange(r + 1, 3).setValue(Number(prices[sym].toFixed(sym === "FPT" ? 0 : 2)));
+        }
+      }
+      const prevShortR1 = String(sVals[0][17] || "");
+      const sMatch = prevShortR1.match(/(?:Cập nhật|Đồ thị):\s*([0-9\-:\s]+GMT\+7)/);
+      const sSuffix = sMatch ? " | Đồ thị: " + sMatch[1].trim() : "";
+      shortSheet.getRange(1, 18).setValue("Giá Live: " + shortNow + sSuffix);
+    }
+
     SpreadsheetApp.flush();
   } finally {
     try {

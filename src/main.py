@@ -17,16 +17,18 @@ from src.collectors.crypto import fetch_crypto_all, fetch_crypto_derivatives, fe
 from src.collectors.equities_macro import fetch_equity_or_macro_all
 from src.collectors.vn_stocks import fetch_vn_all
 from src.config import AppConfig, AssetConfig, ROOT_DIR, load_config
-from src.indicators.scoring import summarize_asset
+from src.indicators.scoring import summarize_asset, summarize_short_timeframe
 from src.indicators.technical import analyze_series
-from src.models import AssetSummary, CryptoDerivativesSnapshot, TimeframeSnapshot
+from src.models import AssetSummary, CryptoDerivativesSnapshot, ShortTimeframeSummary, TimeframeSnapshot
 from src.sheets.client import GoogleSheetsClient
 from src.sheets.formatter import (
     build_candles_history_rows,
     build_gemini_summary_rows,
     build_indicators_rows,
     build_macro_derivatives_rows,
+    build_short_timeframe_rows,
     evaluate_active_orders,
+    summarize_trading_performance,
 )
 from src.sheets.webhook_client import AppsScriptWebhookClient
 from src.utils.http import build_session
@@ -64,6 +66,7 @@ def run_collection_cycle(
     asset_snapshots: dict[str, dict[str, TimeframeSnapshot]] = {}
     macro_snapshots: dict[str, dict[str, TimeframeSnapshot]] = {}
     summaries: list[AssetSummary] = []
+    short_summaries: list[ShortTimeframeSummary] = []
     derivatives: list[CryptoDerivativesSnapshot] = []
     errors: list[str] = []
 
@@ -78,6 +81,14 @@ def run_collection_cycle(
                     snapshots=snaps,
                     weights=config.timeframe_weights,
                     fixed_risk_usd=config.fixed_risk_usd,
+                )
+            )
+            short_summaries.append(
+                summarize_short_timeframe(
+                    asset=asset,
+                    snapshots=snaps,
+                    short_weights=config.short_timeframe_weights,
+                    short_fixed_risk_usd=config.short_fixed_risk_usd,
                 )
             )
             logger.info("Collected %s (%d timeframes)", asset.symbol, len(snaps))
@@ -119,6 +130,7 @@ def run_collection_cycle(
 
     live_prices = {s.symbol: s.current_price for s in summaries}
     active_orders = evaluate_active_orders(journal_rows, live_prices)
+    perf_summary = summarize_trading_performance(journal_rows)
 
     all_snapshots = {**asset_snapshots, **macro_snapshots}
     all_assets = config.assets + config.macro_assets
@@ -131,6 +143,13 @@ def run_collection_cycle(
             sentiment=sentiment,
             active_orders=active_orders,
             errors=errors,
+            updated_at_local=updated_at_local,
+            performance=perf_summary,
+        ),
+        config.tabs["short_tf"]: build_short_timeframe_rows(
+            config=config,
+            short_summaries=short_summaries,
+            macro_snapshots=macro_snapshots,
             updated_at_local=updated_at_local,
         ),
         config.tabs["indicators"]: build_indicators_rows(

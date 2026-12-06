@@ -2,11 +2,13 @@
   "spreadsheet_id": "1NJA45NXmJNivzWEpvs2mCLcVQkVEwDAaRSeZM7nXhe0",
   "timezone": "Asia/Bangkok",
   "fixed_risk_usd": 100.0,
+  "short_fixed_risk_usd": 50.0,
   "sync_matrix_prices": false,
   "matrix_sheet_name": "Ma tran & Phan bien",
   "journal_sheet_name": "Nhat ky Lenh",
   "tabs": {
     "summary": "Tom tat Gemini",
+    "short_tf": "Khung ngan 15p-30p-1H",
     "indicators": "Du lieu Do thi",
     "candles": "Nen Lich su",
     "macro": "Vi mo & Derivatives"
@@ -17,12 +19,21 @@
     "1D": 0.30,
     "4H": 0.20
   },
+  "short_timeframe_weights": {
+    "1H": 0.40,
+    "30M": 0.30,
+    "15M": 0.30
+  },
   "history_bars_export": {
+    "15M": 24,
+    "30M": 20,
     "1H": 24,
     "4H": 18,
     "1D": 15
   },
   "macro_history_bars_export": {
+    "15M": 12,
+    "1H": 12,
     "1D": 12
   },
   "assets": [
@@ -35,7 +46,7 @@
       "okx_spot": "BTC-USDT",
       "okx_swap": "BTC-USDT-SWAP",
       "yahoo_symbol": "BTC-USD",
-      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 2,
       "matrix_row": 6
     },
@@ -48,7 +59,7 @@
       "okx_spot": "ETH-USDT",
       "okx_swap": "ETH-USDT-SWAP",
       "yahoo_symbol": "ETH-USD",
-      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 2,
       "matrix_row": 7
     },
@@ -61,7 +72,7 @@
       "okx_spot": "SOL-USDT",
       "okx_swap": "SOL-USDT-SWAP",
       "yahoo_symbol": "SOL-USD",
-      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 2,
       "matrix_row": 8
     },
@@ -74,7 +85,7 @@
       "okx_spot": "BNB-USDT",
       "okx_swap": "BNB-USDT-SWAP",
       "yahoo_symbol": "BNB-USD",
-      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 2,
       "matrix_row": 9
     },
@@ -84,7 +95,7 @@
       "category": "us_stock",
       "currency": "USD",
       "yahoo_symbol": "NVDA",
-      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 2,
       "matrix_row": 10
     },
@@ -94,7 +105,7 @@
       "category": "us_stock",
       "currency": "USD",
       "yahoo_symbol": "GOOGL",
-      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 2,
       "matrix_row": 11
     },
@@ -104,7 +115,7 @@
       "category": "us_stock",
       "currency": "USD",
       "yahoo_symbol": "AVGO",
-      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 2,
       "matrix_row": 12
     },
@@ -114,7 +125,7 @@
       "category": "us_stock",
       "currency": "USD",
       "yahoo_symbol": "MSFT",
-      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 2,
       "matrix_row": 13
     },
@@ -125,7 +136,7 @@
       "currency": "VND",
       "vn_symbol": "FPT",
       "yahoo_symbol": "FPT.VN",
-      "timeframes": ["1H", "4H", "1D", "1W", "1M"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 0,
       "matrix_row": 14
     }
@@ -137,7 +148,7 @@
       "category": "macro_yahoo",
       "currency": "PTS",
       "yahoo_symbol": "DX-Y.NYB",
-      "timeframes": ["1H", "4H", "1D", "1W"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W"],
       "price_decimals": 3
     },
     {
@@ -146,7 +157,7 @@
       "category": "macro_yahoo",
       "currency": "%",
       "yahoo_symbol": "^TNX",
-      "timeframes": ["1H", "4H", "1D", "1W"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W"],
       "price_decimals": 3
     },
     {
@@ -155,7 +166,7 @@
       "category": "macro_yahoo",
       "currency": "PTS",
       "yahoo_symbol": "^IXIC",
-      "timeframes": ["1H", "4H", "1D", "1W"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W"],
       "price_decimals": 2
     },
     {
@@ -164,7 +175,7 @@
       "category": "macro_yahoo",
       "currency": "PTS",
       "yahoo_symbol": "^GSPC",
-      "timeframes": ["1H", "4H", "1D", "1W"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W"],
       "price_decimals": 2
     },
     {
@@ -173,7 +184,7 @@
       "category": "macro_yahoo",
       "currency": "PTS",
       "yahoo_symbol": "^VIX",
-      "timeframes": ["1H", "4H", "1D", "1W"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W"],
       "price_decimals": 2
     },
     {
@@ -183,7 +194,7 @@
       "currency": "PTS",
       "vn_symbol": "VNINDEX",
       "yahoo_symbol": "^VNINDEX.VN",
-      "timeframes": ["1H", "4H", "1D", "1W"],
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W"],
       "price_decimals": 2
     }
   ]

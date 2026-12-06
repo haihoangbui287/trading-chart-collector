@@ -19,12 +19,16 @@ from src.utils.http import get_json
 logger = logging.getLogger(__name__)
 
 DNSE_RES_MAP = {
+    "15M": ("15", 20),
+    "30M": ("30", 30),
     "1H": ("1H", 45),
     "1D": ("1D", 1500),
     "1W": ("1W", 2200),
 }
 
 VNDIRECT_RES_MAP = {
+    "15M": ("15", 20),
+    "30M": ("30", 30),
     "1H": ("60", 45),
     "1D": ("D", 1500),
     "1W": ("W", 2200),
@@ -198,4 +202,6 @@ def fetch_vn_all(session: requests.Session, asset: AssetConfig) -> dict[str, OHL
                 market_state=cached_1d.market_state,
                 latest_quote_price=cached_1d.latest_quote_price,
             )
+        else:
+            series_map[tf] = _fetch_base_vn_tf(session, asset, tf)
     return series_map

@@ -23,6 +23,8 @@ BINANCE_ENDPOINTS = (
 )
 
 BINANCE_TF_MAP = {
+    "15M": "15m",
+    "30M": "30m",
     "1H": "1h",
     "4H": "4h",
     "1D": "1d",
@@ -31,6 +33,8 @@ BINANCE_TF_MAP = {
 }
 
 OKX_TF_MAP = {
+    "15M": "15m",
+    "30M": "30m",
     "1H": "1H",
     "4H": "4H",
     "1D": "1Dutc",

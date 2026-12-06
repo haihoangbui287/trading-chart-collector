@@ -176,3 +176,94 @@ class ActiveOrderStatus:
     dist_to_tp1_pct: float | None
     dist_to_tp2_pct: float | None
     alert: str
+
+
+@dataclass
+class ShortTimeframeSummary:
+    """Short-timeframe (15M - 30M - 1H) intraday setup summary for one asset."""
+
+    symbol: str
+    name: str
+    category: str
+    currency: str
+    current_price: float
+    chg_15m_pct: float | None
+    chg_30m_pct: float | None
+    chg_1h_pct: float | None
+    score_15m: float | None
+    score_30m: float | None
+    score_1h: float | None
+    short_weighted_score: float
+    short_rating: str
+    context_4h_score: float | None
+    rsi_15m: float | None
+    rsi_30m: float | None
+    rsi_1h: float | None
+    ema20_15m: float | None
+    ema20_30m: float | None
+    ema20_1h: float | None
+    macd_15m_state: str
+    macd_30m_state: str
+    macd_1h_state: str
+    atr_15m_pct: float | None
+    atr_1h_pct: float | None
+    s1_1h: float | None
+    r1_1h: float | None
+    swing_low_15m: float | None
+    swing_high_15m: float | None
+    short_sl_pct: float | None
+    short_pos_usd: float | None
+    short_tp1: float | None
+    short_tp2: float | None
+    short_signal: str
+    source_summary: str
+
+
+@dataclass
+class AssetPerformanceRow:
+    """Aggregated performance stats for one asset from 'Nhat ky Lenh'."""
+
+    symbol: str
+    total_orders: int
+    closed_orders: int
+    open_orders: int
+    pending_orders: int
+    wins: int
+    losses: int
+    win_rate_pct: float
+    net_pnl_usd: float
+
+
+@dataclass
+class ClosedTradeSummary:
+    """Compact summary of a completed trade from 'Nhat ky Lenh'."""
+
+    order_time: str
+    symbol: str
+    timeframe: str
+    direction: str
+    entry: float | None
+    exit_price: float | None
+    pnl_usd: float
+    status: str
+    note: str
+
+
+@dataclass
+class TradingPerformanceSummary:
+    """Overall trading performance summary calculated from 'Nhat ky Lenh'."""
+
+    total_orders: int
+    closed_orders: int
+    open_orders: int
+    pending_orders: int
+    wins: int
+    losses: int
+    win_rate_pct: float
+    net_pnl_usd: float
+    gross_profit_usd: float
+    gross_loss_usd: float
+    profit_factor: float
+    avg_pnl_usd: float
+    by_asset: list[AssetPerformanceRow] = field(default_factory=list)
+    recent_closed: list[ClosedTradeSummary] = field(default_factory=list)

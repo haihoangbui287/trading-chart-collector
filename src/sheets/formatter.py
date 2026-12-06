@@ -11,10 +11,14 @@ from src.config import AppConfig, AssetConfig
 from src.indicators.scoring import rate_5_tier
 from src.models import (
     ActiveOrderStatus,
+    AssetPerformanceRow,
     AssetSummary,
+    ClosedTradeSummary,
     CryptoDerivativesSnapshot,
     MarketSentimentSnapshot,
+    ShortTimeframeSummary,
     TimeframeSnapshot,
+    TradingPerformanceSummary,
 )
 
 
@@ -160,6 +164,256 @@ def evaluate_active_orders(
             )
         )
     return results
+
+
+def summarize_trading_performance(journal_rows: list[list[Any]]) -> TradingPerformanceSummary:
+    """Aggregate closed/open/pending trading stats from 'Nhat ky Lenh' rows."""
+    excluded = {"Ví dụ", "Đã hủy", ""}
+    closed_trades: list[ClosedTradeSummary] = []
+    by_asset_acc: dict[str, dict[str, Any]] = {}
+    total_orders = 0
+    open_orders = 0
+    pending_orders = 0
+
+    def ensure_bucket(sym: str) -> dict[str, Any]:
+        if sym not in by_asset_acc:
+            by_asset_acc[sym] = {
+                "total": 0,
+                "closed": 0,
+                "open": 0,
+                "pending": 0,
+                "wins": 0,
+                "losses": 0,
+                "net_pnl": 0.0,
+            }
+        return by_asset_acc[sym]
+
+    for row in journal_rows:
+        if len(row) < 13:
+            continue
+        raw_sym = str(row[1] or "").strip()
+        status = str(row[12] or "").strip()
+        if not raw_sym or status in excluded:
+            continue
+        sym = raw_sym.upper().split(" ")[0]
+        bucket = ensure_bucket(sym)
+        total_orders += 1
+        bucket["total"] += 1
+
+        if status == "Đang mở":
+            open_orders += 1
+            bucket["open"] += 1
+            continue
+        if status == "Chờ khớp":
+            pending_orders += 1
+            bucket["pending"] += 1
+            continue
+
+        pnl = _parse_sheet_number(row[11]) if len(row) > 11 else None
+        if pnl is None:
+            continue
+        bucket["closed"] += 1
+        bucket["net_pnl"] += pnl
+        if pnl > 0:
+            bucket["wins"] += 1
+        elif pnl < 0:
+            bucket["losses"] += 1
+
+        closed_trades.append(
+            ClosedTradeSummary(
+                order_time=_parse_sheet_datetime(row[0]),
+                symbol=sym,
+                timeframe=str(row[2] or "").strip(),
+                direction=str(row[4] or "").strip(),
+                entry=_parse_sheet_number(row[5]),
+                exit_price=_parse_sheet_number(row[10]) if len(row) > 10 else None,
+                pnl_usd=pnl,
+                status=status,
+                note=str(row[14] or "").strip() if len(row) > 14 else "",
+            )
+        )
+
+    closed_count = len(closed_trades)
+    wins = sum(1 for t in closed_trades if t.pnl_usd > 0)
+    losses = sum(1 for t in closed_trades if t.pnl_usd < 0)
+    gross_profit = sum(t.pnl_usd for t in closed_trades if t.pnl_usd > 0)
+    gross_loss = sum(t.pnl_usd for t in closed_trades if t.pnl_usd < 0)
+    net_pnl = gross_profit + gross_loss
+    win_rate = (wins / closed_count * 100.0) if closed_count > 0 else 0.0
+    profit_factor = (gross_profit / abs(gross_loss)) if gross_loss < 0 else (99.99 if gross_profit > 0 else 0.0)
+    avg_pnl = (net_pnl / closed_count) if closed_count > 0 else 0.0
+
+    by_asset_rows = [
+        AssetPerformanceRow(
+            symbol=sym,
+            total_orders=b["total"],
+            closed_orders=b["closed"],
+            open_orders=b["open"],
+            pending_orders=b["pending"],
+            wins=b["wins"],
+            losses=b["losses"],
+            win_rate_pct=(b["wins"] / b["closed"] * 100.0) if b["closed"] > 0 else 0.0,
+            net_pnl_usd=b["net_pnl"],
+        )
+        for sym, b in by_asset_acc.items()
+    ]
+
+    return TradingPerformanceSummary(
+        total_orders=total_orders,
+        closed_orders=closed_count,
+        open_orders=open_orders,
+        pending_orders=pending_orders,
+        wins=wins,
+        losses=losses,
+        win_rate_pct=win_rate,
+        net_pnl_usd=net_pnl,
+        gross_profit_usd=gross_profit,
+        gross_loss_usd=gross_loss,
+        profit_factor=profit_factor,
+        avg_pnl_usd=avg_pnl,
+        by_asset=by_asset_rows,
+        recent_closed=list(reversed(closed_trades[-6:])),
+    )
+
+
+def build_short_timeframe_rows(
+    config: AppConfig,
+    short_summaries: list[ShortTimeframeSummary],
+    macro_snapshots: dict[str, dict[str, TimeframeSnapshot]],
+    updated_at_local: str,
+) -> list[list[Any]]:
+    """Build rows for the dedicated 'Khung ngan 15p-30p-1H' intraday tab."""
+    avg_short = (
+        round(sum(s.short_weighted_score for s in short_summaries) / len(short_summaries), 1)
+        if short_summaries
+        else 0.0
+    )
+
+    def macro_short(sym: str) -> str:
+        tf_map = macro_snapshots.get(sym, {})
+        s15 = tf_map.get("15M")
+        s1h = tf_map.get("1H") or tf_map.get("1D")
+        ref = s15 or s1h
+        if ref is None:
+            return "N/A"
+        chg = f" ({ref.change_pct:+.2f}%)" if ref.change_pct is not None else ""
+        return f"{ref.close:.2f}{chg}"
+
+    rows: list[list[Any]] = [
+        [
+            "PHÂN TÍCH ĐỒ THỊ KHUNG NGẮN 15 PHÚT - 30 PHÚT - 1 GIỜ (SCALPING / INTRADAY AI FEED)",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            f"Cập nhật: {updated_at_local} GMT+7",
+        ],
+        [
+            f"Điểm TB Khung ngắn: {avg_short:+.1f} ({rate_5_tier(avg_short)}) | Rủi ro mẫu khung ngắn: ${int(config.short_fixed_risk_usd)}/lệnh",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            f"Vĩ mô 15p/1H -> DXY: {macro_short('DXY')} | US10Y: {macro_short('US10Y')} | NASDAQ: {macro_short('NASDAQ')} | VNINDEX: {macro_short('VNINDEX')}",
+        ],
+        [],
+        ["BẢNG CHỈ BÁO & ĐIỂM VÀO LỆNH KHUNG NGẮN (15M 30% + 30M 30% + 1H 40%)"],
+        [
+            "Tài sản",
+            "Đơn vị",
+            "Giá Hiện tại",
+            "15M %",
+            "30M %",
+            "1H %",
+            "15M (30%)",
+            "30M (30%)",
+            "1H (40%)",
+            "Điểm Khung ngắn",
+            "Xếp hạng Ngắn hạn",
+            "Ngữ cảnh 4H",
+            "RSI 15M",
+            "RSI 30M",
+            "RSI 1H",
+            "EMA20 (15M)",
+            "EMA20 (30M)",
+            "EMA20 (1H)",
+            "MACD 15M",
+            "MACD 30M",
+            "MACD 1H",
+            "ATR 15M %",
+            "ATR 1H %",
+            "S1 (1H)",
+            "R1 (1H)",
+            "Swing Low 15M",
+            "Swing High 15M",
+            "SL Gợi ý %",
+            f"Vốn Risk ${int(config.short_fixed_risk_usd)}",
+            "TP1 (1.5R)",
+            "TP2 (2.5R)",
+            "Tín hiệu Khung ngắn",
+            "Nguồn",
+        ],
+    ]
+
+    dec_by_sym = {a.symbol: a.price_decimals for a in config.assets}
+    for s in short_summaries:
+        dec = dec_by_sym.get(s.symbol, 2)
+        rows.append(
+            [
+                s.symbol,
+                s.currency,
+                _fmt_price(s.current_price, dec),
+                _r(s.chg_15m_pct, 2),
+                _r(s.chg_30m_pct, 2),
+                _r(s.chg_1h_pct, 2),
+                _r(s.score_15m, 1),
+                _r(s.score_30m, 1),
+                _r(s.score_1h, 1),
+                _r(s.short_weighted_score, 1),
+                s.short_rating,
+                _r(s.context_4h_score, 1),
+                _r(s.rsi_15m, 1),
+                _r(s.rsi_30m, 1),
+                _r(s.rsi_1h, 1),
+                _fmt_price(s.ema20_15m, dec),
+                _fmt_price(s.ema20_30m, dec),
+                _fmt_price(s.ema20_1h, dec),
+                s.macd_15m_state,
+                s.macd_30m_state,
+                s.macd_1h_state,
+                _r(s.atr_15m_pct, 2),
+                _r(s.atr_1h_pct, 2),
+                _fmt_price(s.s1_1h, dec),
+                _fmt_price(s.r1_1h, dec),
+                _fmt_price(s.swing_low_15m, dec),
+                _fmt_price(s.swing_high_15m, dec),
+                _r(s.short_sl_pct, 2),
+                _r(s.short_pos_usd, 2),
+                _fmt_price(s.short_tp1, dec),
+                _fmt_price(s.short_tp2, dec),
+                s.short_signal,
+                s.source_summary,
+            ]
+        )
+    return rows
 
 
 def build_indicators_rows(
@@ -479,6 +733,7 @@ def build_gemini_summary_rows(
     active_orders: list[ActiveOrderStatus],
     errors: list[str],
     updated_at_local: str,
+    performance: TradingPerformanceSummary | None = None,
 ) -> list[list[Any]]:
     """Build the single-glance executive sheet 'Tom tat Gemini'."""
     avg_score = round(sum(s.weighted_score for s in summaries) / len(summaries), 1) if summaries else 0.0
@@ -653,7 +908,89 @@ def build_gemini_summary_rows(
     else:
         rows.append(["Không có lệnh Đang mở / Chờ khớp hoặc chưa đọc được 'Nhat ky Lenh'"])
 
-    rows.extend([[], ["3. NHẬT KÝ CHẠY HỆ THỐNG"]])
+    if performance is not None:
+        rows.extend(
+            [
+                [],
+                ["3. TỔNG HỢP KẾT QUẢ GIAO DỊCH (Đối chiếu từ 'Nhat ky Lenh')"],
+                [
+                    "Tổng lệnh",
+                    "Đã đóng",
+                    "Đang mở",
+                    "Chờ khớp",
+                    "Thắng",
+                    "Thua",
+                    "Win Rate %",
+                    "Lãi/Lỗ Ròng ($)",
+                    "Tổng Lãi ($)",
+                    "Tổng Lỗ ($)",
+                    "Profit Factor",
+                    "PnL TB/lệnh ($)",
+                ],
+                [
+                    performance.total_orders,
+                    performance.closed_orders,
+                    performance.open_orders,
+                    performance.pending_orders,
+                    performance.wins,
+                    performance.losses,
+                    _r(performance.win_rate_pct, 1),
+                    _r(performance.net_pnl_usd, 2),
+                    _r(performance.gross_profit_usd, 2),
+                    _r(performance.gross_loss_usd, 2),
+                    _r(performance.profit_factor, 2),
+                    _r(performance.avg_pnl_usd, 2),
+                ],
+                [
+                    "Tài sản",
+                    "Tổng lệnh",
+                    "Đã đóng",
+                    "Đang mở",
+                    "Chờ khớp",
+                    "Thắng",
+                    "Thua",
+                    "Win Rate %",
+                    "Lãi/Lỗ Ròng ($)",
+                ],
+            ]
+        )
+        for arow in performance.by_asset:
+            rows.append(
+                [
+                    arow.symbol,
+                    arow.total_orders,
+                    arow.closed_orders,
+                    arow.open_orders,
+                    arow.pending_orders,
+                    arow.wins,
+                    arow.losses,
+                    _r(arow.win_rate_pct, 1),
+                    _r(arow.net_pnl_usd, 2),
+                ]
+            )
+        if performance.recent_closed:
+            rows.extend(
+                [
+                    ["Lịch sử đóng gần nhất", "Tài sản", "Khung", "Chiều", "Entry", "Exit", "PnL ($)", "Trạng thái", "Ghi chú"],
+                ]
+            )
+            for ct in performance.recent_closed:
+                dec = dec_by_sym.get(ct.symbol, 2)
+                rows.append(
+                    [
+                        ct.order_time,
+                        ct.symbol,
+                        ct.timeframe,
+                        ct.direction,
+                        _fmt_price(ct.entry, dec),
+                        _fmt_price(ct.exit_price, dec),
+                        _r(ct.pnl_usd, 2),
+                        ct.status,
+                        ct.note,
+                    ]
+                )
+
+    rows.extend([[], ["4. NHẬT KÝ CHẠY HỆ THỐNG"]])
     if errors:
         for err in errors:
             rows.append(["LỖI", err])

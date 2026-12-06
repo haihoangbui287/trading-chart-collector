@@ -20,6 +20,7 @@ SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
 TAB_COLORS = {
     "summary": {"red": 0.10, "green": 0.45, "blue": 0.85},
+    "short_tf": {"red": 0.00, "green": 0.55, "blue": 0.75},
     "indicators": {"red": 0.13, "green": 0.59, "blue": 0.53},
     "candles": {"red": 0.96, "green": 0.65, "blue": 0.14},
     "macro": {"red": 0.48, "green": 0.25, "blue": 0.78},
@@ -144,21 +145,23 @@ class GoogleSheetsClient:
                         }
                     }
                 )
-            elif existing_meta[title]["columnCount"] < 60 and key == "indicators":
-                requests_add.append(
-                    {
-                        "updateSheetProperties": {
-                            "properties": {
-                                "sheetId": existing[title],
-                                "gridProperties": {
-                                    "columnCount": 60,
-                                    "rowCount": max(300, existing_meta[title]["rowCount"]),
+            elif existing_meta[title]["columnCount"] < 60 and key in {"indicators", "short_tf"}:
+                needed_cols = 60 if key == "indicators" else 36
+                if existing_meta[title]["columnCount"] < needed_cols:
+                    requests_add.append(
+                        {
+                            "updateSheetProperties": {
+                                "properties": {
+                                    "sheetId": existing[title],
+                                    "gridProperties": {
+                                        "columnCount": needed_cols,
+                                        "rowCount": max(300, existing_meta[title]["rowCount"]),
+                                    },
                                 },
-                            },
-                            "fields": "gridProperties(columnCount,rowCount)",
+                                "fields": "gridProperties(columnCount,rowCount)",
+                            }
                         }
-                    }
-                )
+                    )
 
         if requests_add:
             resp = (
@@ -174,8 +177,8 @@ class GoogleSheetsClient:
         target_keys = list(config.tabs.keys()) if force_format else created_keys
         if target_keys:
             fmt_requests: list[dict[str, Any]] = []
-            header_rows = {"summary": 4, "indicators": 0, "candles": 0, "macro": 3}
-            col_counts = {"summary": 26, "indicators": 56, "candles": 17, "macro": 12}
+            header_rows = {"summary": 4, "short_tf": 4, "indicators": 0, "candles": 0, "macro": 3}
+            col_counts = {"summary": 26, "short_tf": 33, "indicators": 56, "candles": 17, "macro": 12}
             for key in target_keys:
                 sid = existing.get(config.tabs[key])
                 if sid is not None:

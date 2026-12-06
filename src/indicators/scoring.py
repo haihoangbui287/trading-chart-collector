@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from src.config import AssetConfig
-from src.models import AssetSummary, TimeframeSnapshot
+from src.models import AssetSummary, ShortTimeframeSummary, TimeframeSnapshot
 
 
 def rate_5_tier(score: float) -> str:
@@ -171,5 +171,114 @@ def summarize_asset(
         tp1_price=tp1_price,
         tp2_price=tp2_price,
         alerts=" | ".join(alerts) if alerts else "Ổn định",
+        source_summary=", ".join(sources),
+    )
+
+
+def summarize_short_timeframe(
+    asset: AssetConfig,
+    snapshots: dict[str, TimeframeSnapshot],
+    short_weights: dict[str, float],
+    short_fixed_risk_usd: float = 50.0,
+) -> ShortTimeframeSummary:
+    """Combine 15M, 30M, 1H snapshots into an intraday setup summary."""
+    snap_15m = snapshots.get("15M")
+    snap_30m = snapshots.get("30M")
+    snap_1h = snapshots.get("1H")
+    snap_4h = snapshots.get("4H")
+
+    score_15m = snap_15m.tf_score if snap_15m else None
+    score_30m = snap_30m.tf_score if snap_30m else None
+    score_1h = snap_1h.tf_score if snap_1h else None
+
+    w_num = 0.0
+    w_den = 0.0
+    for tf, w in short_weights.items():
+        if tf in snapshots:
+            w_num += w * snapshots[tf].tf_score
+            w_den += w
+    weighted = round(w_num / w_den, 1) if w_den > 0 else 0.0
+    rating = rate_5_tier(weighted)
+
+    ref = snap_15m or snap_30m or snap_1h or next(iter(snapshots.values()))
+    current_price = ref.close
+
+    atr_ref = snap_1h if (snap_1h and snap_1h.atr_pct) else snap_15m
+    short_sl_pct: float | None = None
+    short_pos_usd: float | None = None
+    short_tp1: float | None = None
+    short_tp2: float | None = None
+    if atr_ref and atr_ref.atr_pct:
+        # Intraday tight SL: 1.0x ATR(1H), bounded 0.8%..4.5%
+        sl_pct = max(0.8, min(4.5, atr_ref.atr_pct))
+        short_sl_pct = round(sl_pct, 2)
+        if asset.currency == "USD":
+            short_pos_usd = round(short_fixed_risk_usd / (sl_pct / 100.0), 2)
+        sl_ratio = sl_pct / 100.0
+        if weighted >= 0:
+            short_tp1 = round(current_price * (1.0 + 1.5 * sl_ratio), asset.price_decimals)
+            short_tp2 = round(current_price * (1.0 + 2.5 * sl_ratio), asset.price_decimals)
+        else:
+            short_tp1 = round(current_price * (1.0 - 1.5 * sl_ratio), asset.price_decimals)
+            short_tp2 = round(current_price * (1.0 - 2.5 * sl_ratio), asset.price_decimals)
+
+    signals: list[str] = []
+    if snap_15m:
+        if "Cross" in snap_15m.macd_state:
+            signals.append(f"15M {snap_15m.macd_state}")
+        if snap_15m.vol_ratio is not None and snap_15m.vol_ratio >= 1.6:
+            signals.append(f"Vol 15M {snap_15m.vol_ratio:.1f}x")
+        if snap_15m.rsi14 is not None and (snap_15m.rsi14 <= 30 or snap_15m.rsi14 >= 70):
+            signals.append(f"RSI 15M {snap_15m.rsi14:.1f}")
+        if snap_15m.candle_pattern not in {"Bull Candle", "Bear Candle", "Flat"}:
+            signals.append(f"15M {snap_15m.candle_pattern}")
+    if snap_30m and "Cross" in snap_30m.macd_state:
+        signals.append(f"30M {snap_30m.macd_state}")
+    if snap_1h and snap_1h.vol_ratio is not None and snap_1h.vol_ratio >= 1.5:
+        signals.append(f"Vol 1H {snap_1h.vol_ratio:.1f}x")
+    if snap_4h:
+        if weighted > 0 and snap_4h.tf_score <= -3.0:
+            signals.append("Hồi ngắn ngược trend 4H")
+        elif weighted < 0 and snap_4h.tf_score >= 3.0:
+            signals.append("Chỉnh ngắn ngược trend 4H")
+        elif (weighted >= 1.5 and snap_4h.tf_score >= 1.5) or (weighted <= -1.5 and snap_4h.tf_score <= -1.5):
+            signals.append("Đồng pha 15p-1H-4H")
+
+    sources = sorted({snapshots[tf].source for tf in ("15M", "30M", "1H") if tf in snapshots})
+    return ShortTimeframeSummary(
+        symbol=asset.symbol,
+        name=asset.name,
+        category=asset.category,
+        currency=asset.currency,
+        current_price=current_price,
+        chg_15m_pct=snap_15m.change_pct if snap_15m else None,
+        chg_30m_pct=snap_30m.change_pct if snap_30m else None,
+        chg_1h_pct=snap_1h.change_pct if snap_1h else None,
+        score_15m=score_15m,
+        score_30m=score_30m,
+        score_1h=score_1h,
+        short_weighted_score=weighted,
+        short_rating=rating,
+        context_4h_score=snap_4h.tf_score if snap_4h else None,
+        rsi_15m=snap_15m.rsi14 if snap_15m else None,
+        rsi_30m=snap_30m.rsi14 if snap_30m else None,
+        rsi_1h=snap_1h.rsi14 if snap_1h else None,
+        ema20_15m=snap_15m.ema20 if snap_15m else None,
+        ema20_30m=snap_30m.ema20 if snap_30m else None,
+        ema20_1h=snap_1h.ema20 if snap_1h else None,
+        macd_15m_state=snap_15m.macd_state if snap_15m else "N/A",
+        macd_30m_state=snap_30m.macd_state if snap_30m else "N/A",
+        macd_1h_state=snap_1h.macd_state if snap_1h else "N/A",
+        atr_15m_pct=snap_15m.atr_pct if snap_15m else None,
+        atr_1h_pct=snap_1h.atr_pct if snap_1h else None,
+        s1_1h=snap_1h.s1 if snap_1h else None,
+        r1_1h=snap_1h.r1 if snap_1h else None,
+        swing_low_15m=snap_15m.swing_low_20 if snap_15m else None,
+        swing_high_15m=snap_15m.swing_high_20 if snap_15m else None,
+        short_sl_pct=short_sl_pct,
+        short_pos_usd=short_pos_usd,
+        short_tp1=short_tp1,
+        short_tp2=short_tp2,
+        short_signal=" | ".join(signals) if signals else (snap_15m.structure if snap_15m else "Ổn định"),
         source_summary=", ".join(sources),
     )

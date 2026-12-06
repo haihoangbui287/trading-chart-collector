@@ -22,6 +22,8 @@ YAHOO_HOSTS = (
 )
 
 YAHOO_TF_PARAMS = {
+    "15M": ("15m", "1mo"),
+    "30M": ("30m", "1mo"),
     "1H": ("1h", "1mo"),
     "1D": ("1d", "2y"),
     "1W": ("1wk", "5y"),
@@ -120,10 +122,10 @@ def fetch_yahoo_ohlcv(
         l_val = lows[i] if i < len(lows) and lows[i] is not None else min(o_val, c_val)
         v_val = volumes[i] if i < len(volumes) and volumes[i] is not None else 0.0
 
-        # Yahoo 1h extended-hours feeds append a synthetic :59:59 zero-range duplicate tick.
+        # Yahoo intraday extended-hours feeds append a synthetic :59:59 zero-range duplicate tick.
         if (
-            timeframe == "1H"
-            and int(ts) % 3600 == 3599
+            timeframe in {"15M", "30M", "1H"}
+            and int(ts) % 900 != 0
             and o_val == h_val == l_val == c_val
             and float(v_val) == 0.0
         ):

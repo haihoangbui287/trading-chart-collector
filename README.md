@@ -1,6 +1,6 @@
 # Hệ thống Thu thập Dữ liệu Đồ thị Giao dịch 24/24 lên Google Sheets
 
-Hệ thống tự động thu thập dữ liệu nến **OHLCV đa khung (`1H`, `4H`, `1D`, `1W`, `1M`)**, tính toán **chỉ báo kỹ thuật chuẩn TradingView** và đẩy lên Google Sheet **[Theo dõi hiệu suất giao dịch Crypto & NVDA](https://docs.google.com/spreadsheets/d/1NJA45NXmJNivzWEpvs2mCLcVQkVEwDAaRSeZM7nXhe0/edit)** hàng giờ thông qua **GitHub Actions** (chạy 24/7 trên đám mây, không cần bật máy tính).
+Hệ thống tự động thu thập dữ liệu nến **OHLCV đa khung (`15M`, `30M`, `1H`, `4H`, `1D`, `1W`, `1M`)**, tính toán **chỉ báo kỹ thuật chuẩn TradingView** và đẩy lên Google Sheet **[Theo dõi hiệu suất giao dịch Crypto & NVDA](https://docs.google.com/spreadsheets/d/1NJA45NXmJNivzWEpvs2mCLcVQkVEwDAaRSeZM7nXhe0/edit)** thông qua **GitHub Actions** (chạy 24/7 trên đám mây, không cần bật máy tính).
 
 ---
 
@@ -15,11 +15,12 @@ Hệ thống tự động thu thập dữ liệu nến **OHLCV đa khung (`1H`, 
 - **Cổ phiếu Việt Nam:** `FPT` (HOSE — `DNSE` -> `VNDirect` -> `Yahoo Finance FPT.VN`).
 - **Vĩ mô & Chỉ số tham chiếu:** `DXY`, `US10Y (^TNX)`, `NASDAQ (^IXIC)`, `SP500 (^GSPC)`, `VIX (^VIX)`, `VNINDEX`.
 
-### 4 Tab mới được tạo tự động (KHÔNG ghi đè các tab nhật ký thủ công của bạn)
-1. **`Tom tat Gemini`**: Bảng tổng hợp 1 màn hình cho Gemini — điểm hội tụ đa khung (`1M 20% + 1W 30% + 1D 30% + 4H 20%`), xếp hạng 5 bậc, tín hiệu trigger `1H`, RSI/EMA/ATR `4H`, hỗ trợ/kháng cự gần, gợi ý vốn theo rủi ro `$100`, **và tự động đối chiếu các lệnh `"Đang mở"` / `"Chờ khớp"` từ tab `Nhat ky Lenh`**.
-2. **`Du lieu Do thi`**: Toàn bộ thông số kỹ thuật từng `(Tài sản, Khung TG)` — `EMA(7/20/50/200)`, `RSI(14)` (Wilder RMA), `StochRSI`, `MACD(12,26,9)`, `Bollinger Bands(20,2)`, `ATR(14)`, `ADX(14)/+DI/-DI`, `Pivot/R1/S1/R2/S2`, `Swing High/Low 20`, `Volume Ratio`, mẫu hình nến, trạng thái nến (`Đã đóng` vs `Đang chạy`) và giá trị của nến đóng gần nhất.
-3. **`Nen Lich su`**: Chuỗi nến OHLCV + `EMA20` + `EMA50` + `RSI(14)` + `Vol Ratio` của **24 nến `1H`**, **18 nến `4H`**, **15 nến `1D`** gần nhất cho mỗi tài sản (và `12 nến 1D` cho vĩ mô) để Gemini đọc trực tiếp hình thái đồ thị.
-4. **`Vi mo & Derivatives`**: Fear & Greed, BTC.D, Funding Rate, Open Interest, Long/Short, Taker Buy/Sell và bảng chỉ số vĩ mô.
+### 5 Tab dữ liệu được tạo tự động (KHÔNG ghi đè các tab nhật ký thủ công của bạn)
+1. **`Tom tat Gemini`**: Bảng tổng hợp 1 màn hình cho Gemini — điểm hội tụ đa khung (`1M 20% + 1W 30% + 1D 30% + 4H 20%`), xếp hạng 5 bậc, tín hiệu trigger `1H`, RSI/EMA/ATR `4H`, hỗ trợ/kháng cự gần, gợi ý vốn theo rủi ro `$100`, tự động đối chiếu các lệnh `"Đang mở"` / `"Chờ khớp"` từ `Nhat ky Lenh`, **và Section 3 Tổng hợp Kết quả Giao dịch (Win Rate, Profit Factor, Lãi/Lỗ ròng theo mã & lịch sử đóng gần nhất)**.
+2. **`Khung ngan 15p-30p-1H`**: Bảng chuyên biệt cho giao dịch intraday/scalping khung ngắn — điểm hội tụ `15M (30%) + 30M (30%) + 1H (40%)`, ngữ cảnh `4H`, RSI/EMA20/MACD từng khung, ATR `15M/1H`, hỗ trợ/kháng cự `S1/R1 (1H)` & `Swing High/Low 15M`, sizing theo rủi ro mẫu `$50/lệnh` và `TP1 (1.5R) / TP2 (2.5R)` (cập nhật giá live mỗi 1 phút).
+3. **`Du lieu Do thi`**: Toàn bộ thông số kỹ thuật từng `(Tài sản, Khung TG)` — đầy đủ từ `15M`, `30M`, `1H` đến `1M` (`EMA 7/20/50/200`, `RSI(14)`, `StochRSI`, `MACD`, `Bollinger Bands`, `ATR(14)`, `ADX(14)`, `Pivot/R1/S1/R2/S2`, `Swing High/Low 20`, `Volume Ratio`, mẫu hình nến).
+4. **`Nen Lich su`**: Chuỗi nến OHLCV + `EMA20` + `EMA50` + `RSI(14)` + `Vol Ratio` của **24 nến `15M`**, **20 nến `30M`**, **24 nến `1H`**, **18 nến `4H`**, **15 nến `1D`** gần nhất cho mỗi tài sản (và `15M/1H/1D` cho vĩ mô) để Gemini đọc trực tiếp hình thái đồ thị.
+5. **`Vi mo & Derivatives`**: Fear & Greed, BTC.D, Funding Rate, Open Interest, Long/Short, Taker Buy/Sell và bảng chỉ số vĩ mô.
 
 > [!NOTE]
 > Mặc định `SYNC_MATRIX_PRICES=false` để giữ nguyên toàn bộ tab `Tong quan Hieu suat`, `Nhat ky Lenh` và `Ma tran & Phan bien` của bạn. Nếu muốn cập nhật thêm cột giá hiện tại (`B6:B14`) trong `Ma tran & Phan bien`, bật `SYNC_MATRIX_PRICES=true` trong GitHub Variables hoặc khi chạy thủ công.

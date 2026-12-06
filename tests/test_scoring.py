@@ -1,7 +1,7 @@
 import unittest
 
 from src.config import AssetConfig
-from src.indicators.scoring import rate_5_tier, summarize_asset
+from src.indicators.scoring import rate_5_tier, summarize_asset, summarize_short_timeframe
 from src.models import TimeframeSnapshot
 
 
@@ -126,6 +126,47 @@ class TestScoring(unittest.TestCase):
         summary = summarize_asset(asset, {"4H": snap_4h, "1D": snap_1d}, {"1D": 0.6, "4H": 0.4})
         self.assertEqual(summary.support_near, 131.0)
         self.assertEqual(summary.resistance_near, 144.0)
+
+    def test_summarize_short_timeframe_15m_30m_1h(self) -> None:
+        asset = AssetConfig(
+            symbol="BTC",
+            name="Bitcoin",
+            category="crypto",
+            currency="USD",
+            timeframes=("15M", "30M", "1H", "4H"),
+            price_decimals=2,
+        )
+        snaps = {
+            "15M": _snap("15M", 7.5, close=44000.0, atr_pct=0.8),
+            "30M": _snap("30M", 6.5, close=44000.0, atr_pct=1.0),
+            "1H": _snap("1H", 6.0, close=44000.0, atr_pct=1.2),
+            "4H": _snap("4H", -3.0, close=44000.0, atr_pct=2.0),
+        }
+        short_sum = summarize_short_timeframe(
+            asset,
+            snaps,
+            {"1H": 0.40, "30M": 0.30, "15M": 0.30},
+            short_fixed_risk_usd=50.0,
+        )
+        # 0.4*(6.0) + 0.3*(6.5) + 0.3*(7.5) = 2.4 + 1.95 + 2.25 = 6.6
+        self.assertAlmostEqual(short_sum.short_weighted_score, 6.6, places=1)
+        self.assertEqual(short_sum.short_rating, "STRONG LONG")
+        self.assertAlmostEqual(short_sum.context_4h_score, -3.0, places=1)
+        # SL = 1.0 * atr_1h (1.2%) = 1.2% -> $50 / 0.012 = $4166.67
+        self.assertAlmostEqual(short_sum.short_sl_pct, 1.2, places=2)
+        self.assertAlmostEqual(short_sum.short_pos_usd, 4166.67, places=1)
+        self.assertGreater(short_sum.short_tp1, 44000.0)
+        self.assertGreater(short_sum.short_tp2, short_sum.short_tp1)
+        self.assertEqual(short_sum.short_signal, "Hồi ngắn ngược trend 4H")
+
+        snaps_aligned = {**snaps, "4H": _snap("4H", 4.0, close=44000.0, atr_pct=2.0)}
+        aligned_sum = summarize_short_timeframe(
+            asset,
+            snaps_aligned,
+            {"1H": 0.40, "30M": 0.30, "15M": 0.30},
+            short_fixed_risk_usd=50.0,
+        )
+        self.assertEqual(aligned_sum.short_signal, "Đồng pha 15p-1H-4H")
 
 
 if __name__ == "__main__":
