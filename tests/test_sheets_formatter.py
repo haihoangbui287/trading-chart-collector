@@ -223,9 +223,10 @@ class TestSheetsFormatter(unittest.TestCase):
             updated_at_local="2026-12-06 16:00",
             performance=perf,
         )
-        # Sheet Row 18 (0-based idx 17) must stay the first active order for 'Tong quan Hieu suat'!$C$18:$S$20
-        self.assertEqual(gem_rows[16][0], "Dòng")
-        self.assertEqual(gem_rows[17][2], "BTC")
+        # Section 2 active orders start right after the asset table (5 header rows + N assets + blank + title + col header)
+        order_header_idx = 5 + len(cfg.assets) + 2
+        self.assertEqual(gem_rows[order_header_idx][0], "Dòng")
+        self.assertEqual(gem_rows[order_header_idx + 1][2], "BTC")
         self.assertTrue(any(r and str(r[0]).startswith("3. TỔNG HỢP KẾT QUẢ GIAO DỊCH") for r in gem_rows))
         self.assertTrue(any(r and str(r[0]).startswith("4. NHẬT KÝ CHẠY HỆ THỐNG") for r in gem_rows))
 

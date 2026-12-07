@@ -240,7 +240,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--config", type=Path, default=None, help="Path to custom assets.json")
     parser.add_argument("--dry-run", action="store_true", help="Collect live data without writing to Google Sheets")
     parser.add_argument("--init-format", action="store_true", help="Re-apply tab freeze and header formatting")
-    parser.add_argument("--sync-matrix", action="store_true", help="Also sync live prices into 'Ma tran & Phan bien'!B6:B14")
+    parser.add_argument("--sync-matrix", action="store_true", help="Also sync live prices into 'Ma tran & Phan bien'!B6:B15")
     parser.add_argument("--export-batch", type=Path, default=None, help="Write gsheets CLI batch JSON payload")
     parser.add_argument("--loop", action="store_true", help="Run continuously 24/7 in a loop")
     parser.add_argument("--interval-minutes", type=int, default=60, help="Minutes between cycles in --loop mode")

@@ -244,21 +244,37 @@ function fetchFastLivePrices_() {
     }
   }
 
-  // 2. US Stocks via Yahoo Finance Spark (Mon-Fri only so weekend keeps latest AH close)
-  const utcDay = new Date().getUTCDay();
-  if (utcDay >= 1 && utcDay <= 5) {
+  // 2. US Stocks via Yahoo Finance Spark (23/5 schedule: Sun 21:00 ET -> Fri 20:00 ET)
+  const now = new Date();
+  const nyParts = Utilities.formatDate(now, "America/New_York", "u-HH").split("-");
+  const nyDay = Number(nyParts[0]); // 1=Mon .. 7=Sun
+  const nyHour = Number(nyParts[1]);
+  const isUs23x5Open =
+    (nyDay === 7 && nyHour >= 21) ||
+    (nyDay >= 1 && nyDay <= 4) ||
+    (nyDay === 5 && nyHour < 20);
+  if (isUs23x5Open) {
+    const usSymbols = ["NVDA", "GOOGL", "AVGO", "MSFT", "ANT"];
     try {
       const yUrl =
-        "https://query1.finance.yahoo.com/v8/finance/spark?symbols=NVDA,GOOGL,AVGO,MSFT&range=1d&interval=5m";
+        "https://query1.finance.yahoo.com/v8/finance/spark?symbols=" +
+        usSymbols.join(",") +
+        "&range=1d&interval=5m";
       const res = UrlFetchApp.fetch(yUrl, {
         muteHttpExceptions: true,
         headers: { "User-Agent": "Mozilla/5.0" },
       });
       if (res.getResponseCode() === 200) {
         const data = JSON.parse(res.getContentText());
-        for (const sym of ["NVDA", "GOOGL", "AVGO", "MSFT"]) {
+        for (const sym of usSymbols) {
           const item = data[sym];
-          if (item && Array.isArray(item.close)) {
+          if (!item) continue;
+          const fullday = Number(item.fulldayPrice);
+          if (!isNaN(fullday) && fullday > 0) {
+            prices[sym] = fullday;
+            continue;
+          }
+          if (Array.isArray(item.close)) {
             for (let j = item.close.length - 1; j >= 0; j--) {
               if (item.close[j] !== null && item.close[j] !== undefined) {
                 prices[sym] = Number(item.close[j]);
@@ -269,8 +285,11 @@ function fetchFastLivePrices_() {
         }
       }
     } catch (_) {}
+  }
 
-    // 3. VN Stock (FPT) via DNSE (Mon-Fri)
+  // 3. VN Stock (FPT) via DNSE (Mon-Fri in Vietnam time)
+  const vnDay = Number(Utilities.formatDate(now, "Asia/Ho_Chi_Minh", "u"));
+  if (vnDay >= 1 && vnDay <= 5) {
     try {
       const nowSec = Math.floor(Date.now() / 1000);
       const fromSec = nowSec - 5 * 86400;

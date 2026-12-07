@@ -11,7 +11,7 @@ Hệ thống tự động thu thập dữ liệu nến **OHLCV đa khung (`15M`,
   - Nguồn OHLCV dự phòng nhiều lớp (tối ưu chạy từ server Mỹ của GitHub Actions): `Binance Vision (data-api.binance.vision)` -> `Binance Spot` -> `OKX` -> `Yahoo Finance`.
   - Phái sinh Perpetual: `Funding Rate (8h & Năm)`, `Mark/Index Basis`, `Open Interest`, `Long/Short Ratio`, `Taker Buy/Sell Ratio` (`Binance Futures` -> `OKX Swap`).
   - Tâm lý thị trường: `Crypto Fear & Greed Index` (`Alternative.me`), `BTC Dominance`, `ETH Dominance`, `Total Market Cap` (`CoinGecko`).
-- **Cổ phiếu Mỹ (kèm Pre-market / After-hours):** `NVDA`, `GOOGL`, `AVGO`, `MSFT` (`Yahoo Finance v8`, tự động tổng hợp thêm khung `4H` từ `1H`).
+- **Cổ phiếu Mỹ (giao dịch 23/5 gồm Overnight 09:00–16:00 + Pre/Regular/After-hours):** `NVDA`, `GOOGL`, `AVGO`, `MSFT`, `ANT` (`Yahoo Finance v8` kết hợp `Nasdaq 23/5`, tự động tổng hợp khung `4H` từ `1H` và `fulldayPrice` live).
 - **Cổ phiếu Việt Nam:** `FPT` (HOSE — `DNSE` -> `VNDirect` -> `Yahoo Finance FPT.VN`).
 - **Vĩ mô & Chỉ số tham chiếu:** `DXY`, `US10Y (^TNX)`, `NASDAQ (^IXIC)`, `SP500 (^GSPC)`, `VIX (^VIX)`, `VNINDEX`.
 
@@ -23,7 +23,7 @@ Hệ thống tự động thu thập dữ liệu nến **OHLCV đa khung (`15M`,
 5. **`Vi mo & Derivatives`**: Fear & Greed, BTC.D, Funding Rate, Open Interest, Long/Short, Taker Buy/Sell và bảng chỉ số vĩ mô.
 
 > [!NOTE]
-> Mặc định `SYNC_MATRIX_PRICES=false` để giữ nguyên toàn bộ tab `Tong quan Hieu suat`, `Nhat ky Lenh` và `Ma tran & Phan bien` của bạn. Nếu muốn cập nhật thêm cột giá hiện tại (`B6:B14`) trong `Ma tran & Phan bien`, bật `SYNC_MATRIX_PRICES=true` trong GitHub Variables hoặc khi chạy thủ công.
+> Mặc định `SYNC_MATRIX_PRICES=false` để giữ nguyên toàn bộ tab `Tong quan Hieu suat`, `Nhat ky Lenh` và `Ma tran & Phan bien` của bạn. Nếu muốn cập nhật thêm cột giá hiện tại (`B6:B15`) trong `Ma tran & Phan bien`, bật `SYNC_MATRIX_PRICES=true` trong GitHub Variables hoặc khi chạy thủ công.
 
 ---
 

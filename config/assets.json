@@ -130,6 +130,16 @@
       "matrix_row": 13
     },
     {
+      "symbol": "ANT",
+      "name": "Anthropic, PBC",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "ANT",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 15
+    },
+    {
       "symbol": "FPT",
       "name": "CTCP FPT (HOSE)",
       "category": "vn_stock",
