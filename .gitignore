@@ -14,7 +14,8 @@ service_account.json
 *service-account*.json
 *.pem
 
-# Local outputs & logs
+# Local outputs, SQLite DB & logs
+data/
 output/
 logs/
 *.log

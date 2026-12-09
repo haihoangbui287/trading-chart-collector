@@ -226,6 +226,21 @@ def run_collection_cycle(
             client.update_tabs(tab_payloads, matrix_price_updates=matrix_updates or None)
             logger.info("Updated Google Sheet %s successfully.", config.spreadsheet_id)
 
+        # Optional Telegram push notifications (alerts on SL/TP/Entry + optional summary)
+        from src.telegram.bot import AlertDeduplicator, TelegramNotifier, format_summary_html
+
+        tg = TelegramNotifier()
+        if tg.is_configured:
+            try:
+                dedup = AlertDeduplicator()
+                for decision in dedup.evaluate(active_orders):
+                    tg.send_message(decision.message)
+                    logger.info("Sent Telegram alert: %s (%s)", decision.order_key, decision.level)
+                if os.getenv("TELEGRAM_SEND_SUMMARY_ON_RUN", "").strip().lower() in {"1", "true", "yes"}:
+                    tg.send_message(format_summary_html(summaries, sentiment, macro_snapshots, updated_at_local))
+            except Exception as exc:
+                logger.warning("Telegram notification failed (non-fatal): %s", exc)
+
     return {
         "updated_at": updated_at_local,
         "assets_ok": len(summaries),

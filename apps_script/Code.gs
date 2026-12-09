@@ -254,7 +254,7 @@ function fetchFastLivePrices_() {
     (nyDay >= 1 && nyDay <= 4) ||
     (nyDay === 5 && nyHour < 20);
   if (isUs23x5Open) {
-    const usSymbols = ["NVDA", "GOOGL", "AVGO", "MSFT", "ANT"];
+    const usSymbols = ["NVDA", "GOOGL", "AVGO", "MSFT", "ANT", "AMD", "MU", "PLTR", "TSLA", "META", "AMZN"];
     try {
       const yUrl =
         "https://query1.finance.yahoo.com/v8/finance/spark?symbols=" +

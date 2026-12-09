@@ -1,0 +1,1286 @@
+/* Visual Realtime Trading Desk client: Heatmap + SVG Sparklines + Interactive Candle/Volume/RSI Canvas + Binance WS + SSE */
+
+const state = {
+  snapshot: null,
+  selectedSymbol: null,
+  selectedTf: "1H",
+  assetDetail: null,
+  livePrices: {},
+  prevPrices: {},
+  wsConnected: false,
+  sseConnected: false,
+  categoryFilter: "all",
+  searchQuery: "",
+  sortBy: "default",
+  hoverCandleIdx: null,
+  lastChartGeom: null,
+};
+
+const BINANCE_STREAMS = {
+  BTCUSDT: "BTC",
+  ETHUSDT: "ETH",
+  SOLUSDT: "SOL",
+  BNBUSDT: "BNB",
+};
+
+const $ = (id) => document.getElementById(id);
+
+function fmtNum(val, dec = 2) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "--";
+  return Number(val).toLocaleString("en-US", {
+    minimumFractionDigits: dec,
+    maximumFractionDigits: dec,
+  });
+}
+
+function fmtPct(val) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "--";
+  const n = Number(val);
+  return `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
+}
+
+function fmtPrice(val, sym) {
+  return fmtNum(val, sym === "FPT" ? 0 : 2);
+}
+
+function clsSign(val) {
+  if (val === null || val === undefined) return "";
+  return Number(val) > 0 ? "pos" : Number(val) < 0 ? "neg" : "";
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function ratingBadge(rating) {
+  const r = String(rating || "");
+  if (r.includes("LONG")) return `<span class="badge badge-bull">${escapeHtml(r)}</span>`;
+  if (r.includes("SHORT")) return `<span class="badge badge-bear">${escapeHtml(r)}</span>`;
+  return `<span class="badge badge-amber">${escapeHtml(r || "NEUTRAL")}</span>`;
+}
+
+function stateBadge(mState) {
+  const s = String(mState || "");
+  if (!s) return "";
+  const shortLabel = s.includes("OVERNIGHT") ? "23/5" : s;
+  if (s.includes("24/7") || s === "REGULAR") return `<span class="badge badge-bull">${escapeHtml(shortLabel)}</span>`;
+  if (s.includes("OVERNIGHT") || s === "PRE" || s === "POST") return `<span class="badge badge-accent">${escapeHtml(shortLabel)}</span>`;
+  return `<span class="badge badge-neutral">${escapeHtml(shortLabel)}</span>`;
+}
+
+function scoreToneClass(score) {
+  const n = Number(score || 0);
+  if (n >= 5.5) return "tone-strong-bull";
+  if (n >= 1.5) return "tone-mild-bull";
+  if (n <= -5.5) return "tone-strong-bear";
+  if (n <= -1.5) return "tone-mild-bear";
+  return "tone-neutral";
+}
+
+function buildSparklineSvg(values, w = 72, h = 22) {
+  if (!Array.isArray(values) || values.length < 2) {
+    return `<svg viewBox="0 0 ${w} ${h}"></svg>`;
+  }
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min || 1;
+  const step = w / (values.length - 1);
+  const pts = values.map((v, i) => {
+    const x = (i * step).toFixed(1);
+    const y = (h - 2 - ((v - min) / span) * (h - 4)).toFixed(1);
+    return `${x},${y}`;
+  });
+  const isUp = values[values.length - 1] >= values[0];
+  const stroke = isUp ? "#22c58b" : "#f05d5e";
+  const fill = isUp ? "rgba(34,197,139,0.14)" : "rgba(240,93,94,0.14)";
+  const areaPts = `0,${h} ${pts.join(" ")} ${w},${h}`;
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
+    <polygon points="${areaPts}" fill="${fill}" />
+    <polyline points="${pts.join(" ")}" fill="none" stroke="${stroke}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" />
+  </svg>`;
+}
+
+function buildScoreBarHtml(score, rating) {
+  const n = Number(score || 0);
+  const pct = Math.min(50, (Math.abs(n) / 10) * 50);
+  const cls = n >= 0 ? "pos" : "neg";
+  return `
+    <div class="score-viz">
+      <div class="div-bar" title="Điểm ${n.toFixed(1)} / 10">
+        <div class="div-mid"></div>
+        <div class="div-fill ${cls}" style="width:${pct.toFixed(1)}%"></div>
+      </div>
+      <strong class="mono ${cls}">${n >= 0 ? "+" : ""}${n.toFixed(1)}</strong>
+      ${rating ? ratingBadge(rating) : ""}
+    </div>
+  `;
+}
+
+function buildRsiBarHtml(rsi) {
+  if (rsi === null || rsi === undefined || Number.isNaN(Number(rsi))) {
+    return `<span class="mono muted">--</span>`;
+  }
+  const n = Number(rsi);
+  const pct = Math.max(0, Math.min(100, n));
+  const cls = n >= 70 ? "overbought" : n <= 30 ? "oversold" : "";
+  return `
+    <div class="rsi-viz">
+      <div class="rsi-track"><div class="rsi-fill ${cls}" style="width:${pct.toFixed(0)}%"></div></div>
+      <span class="mono ${n >= 70 ? "neg" : n <= 30 ? "pos" : ""}">${n.toFixed(1)}</span>
+    </div>
+  `;
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 3200);
+}
+
+function updateConnStatus() {
+  const dot = $("conn-dot");
+  const label = $("conn-label");
+  if (state.wsConnected && state.sseConnected) {
+    dot.className = "dot live";
+    label.textContent = "Trực tuyến (Binance WS + SSE 23/5)";
+  } else if (state.sseConnected || state.wsConnected) {
+    dot.className = "dot live";
+    label.textContent = state.wsConnected ? "Binance WS trực tuyến" : "Luồng SSE trực tuyến";
+  } else {
+    dot.className = "dot err";
+    label.textContent = "Đang kết nối lại...";
+  }
+}
+
+function getFilteredSummaries(list) {
+  const q = state.searchQuery.trim().toUpperCase();
+  let items = (list || []).filter((item) => {
+    if (state.categoryFilter !== "all" && item.category !== state.categoryFilter) return false;
+    if (q && !item.symbol.toUpperCase().includes(q) && !String(item.name || "").toUpperCase().includes(q)) return false;
+    return true;
+  });
+
+  if (state.sortBy === "score_desc") {
+    items = items.slice().sort((a, b) => (b.weighted_score ?? b.short_weighted_score ?? 0) - (a.weighted_score ?? a.short_weighted_score ?? 0));
+  } else if (state.sortBy === "score_asc") {
+    items = items.slice().sort((a, b) => (a.weighted_score ?? a.short_weighted_score ?? 0) - (b.weighted_score ?? b.short_weighted_score ?? 0));
+  } else if (state.sortBy === "chg_desc") {
+    items = items.slice().sort((a, b) => (b.change_1d_pct ?? b.chg_1h_pct ?? -999) - (a.change_1d_pct ?? a.chg_1h_pct ?? -999));
+  } else if (state.sortBy === "chg_asc") {
+    items = items.slice().sort((a, b) => (a.change_1d_pct ?? a.chg_1h_pct ?? 999) - (b.change_1d_pct ?? b.chg_1h_pct ?? 999));
+  }
+  return items;
+}
+
+function renderTopHeader() {
+  const snap = state.snapshot;
+  if (!snap) return;
+
+  $("chart-time").textContent = (snap.updated_at_local || "Đang tải...").split(" ").pop();
+  $("price-time").textContent = (snap.price_updated_at_local || snap.updated_at_local || "--").split(" ").pop();
+
+  const fg = snap.sentiment;
+  $("fg-val").textContent = fg && fg.fear_greed_value !== null ? `${fg.fear_greed_value} (${fg.fear_greed_label})` : "--";
+  $("btcd-val").textContent = fg && fg.btc_dominance_pct ? `${Number(fg.btc_dominance_pct).toFixed(2)}%` : "--";
+  const avgEl = $("avg-score-val");
+  avgEl.textContent = `${snap.avg_score >= 0 ? "+" : ""}${Number(snap.avg_score).toFixed(1)}`;
+  avgEl.className = `mono ${clsSign(snap.avg_score)}`;
+
+  // Category counts
+  const all = snap.summaries || [];
+  $("cnt-all").textContent = all.length;
+  $("cnt-us").textContent = all.filter((s) => s.category === "us_stock").length;
+  $("cnt-crypto").textContent = all.filter((s) => s.category === "crypto").length;
+  $("cnt-vn").textContent = all.filter((s) => s.category === "vn_stock").length;
+
+  // Telegram status
+  const tg = snap.telegram || {};
+  const tgBadge = $("tg-badge");
+  if (tg.configured) {
+    tgBadge.className = "badge badge-bull";
+    tgBadge.textContent = tg.bot_username ? `@${tg.bot_username}` : "Đã kết nối";
+    $("tg-desc").innerHTML = "Bot đang bật cảnh báo tự động khi lệnh sát SL/TP/Entry và nhận lệnh <code>/tomtat</code>, <code>/gia ANT</code>, <code>/lenh</code>.";
+  } else {
+    tgBadge.className = "badge badge-amber";
+    tgBadge.textContent = "Chưa cấu hình";
+  }
+
+  const logEl = $("tg-alerts-log");
+  if (tg.recent_alerts && tg.recent_alerts.length) {
+    logEl.innerHTML = tg.recent_alerts
+      .map((a) => `<div><span class="mono">${escapeHtml(a.time.split(" ").pop())}</span> — ${escapeHtml(a.level)} (${escapeHtml(a.order_key)})</div>`)
+      .join("");
+  } else {
+    logEl.innerHTML = "";
+  }
+}
+
+function renderHeatmap() {
+  const snap = state.snapshot;
+  const grid = $("heatmap-grid");
+  if (!snap || !snap.summaries || snap.summaries.length === 0) {
+    grid.innerHTML = `<div class="empty-box" style="grid-column: 1 / -1">Đang thu thập dữ liệu đa khung cho các tài sản...</div>`;
+    return;
+  }
+
+  const filtered = getFilteredSummaries(snap.summaries);
+  if (filtered.length === 0) {
+    grid.innerHTML = `<div class="empty-box" style="grid-column: 1 / -1">Không tìm thấy mã nào khớp bộ lọc hiện tại.</div>`;
+    return;
+  }
+
+  const sparks = snap.sparklines || {};
+  grid.innerHTML = filtered
+    .map((s) => {
+      const sym = s.symbol;
+      const price = state.livePrices[sym] ?? s.current_price;
+      const selected = state.selectedSymbol === sym ? "selected" : "";
+      const tone = scoreToneClass(s.weighted_score);
+      return `
+        <button type="button" class="heat-tile ${tone} ${selected}" data-tile-symbol="${escapeHtml(sym)}">
+          <div class="tile-top">
+            <span class="tile-sym">${escapeHtml(sym)}</span>
+            <span class="tile-score mono ${clsSign(s.weighted_score)}">${s.weighted_score >= 0 ? "+" : ""}${Number(s.weighted_score).toFixed(1)}</span>
+          </div>
+          <div class="tile-mid">
+            <span class="tile-price mono" data-price-cell="${escapeHtml(sym)}">${fmtPrice(price, sym)}</span>
+            <span class="tile-chg mono ${clsSign(s.change_1d_pct)}">${fmtPct(s.change_1d_pct)}</span>
+          </div>
+          <div class="tile-spark">${buildSparklineSvg(sparks[sym], 108, 20)}</div>
+        </button>
+      `;
+    })
+    .join("");
+
+  grid.querySelectorAll("[data-tile-symbol]").forEach((el) => {
+    el.addEventListener("click", () => selectAsset(el.dataset.tileSymbol));
+  });
+}
+
+function renderOverviewTable() {
+  const snap = state.snapshot;
+  const tbody = $("overview-tbody");
+  if (!snap || !snap.summaries || snap.summaries.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">Đang thu thập dữ liệu đa khung...</td></tr>`;
+    return;
+  }
+
+  const filtered = getFilteredSummaries(snap.summaries);
+  if (filtered.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">Không có mã nào khớp bộ lọc.</td></tr>`;
+    return;
+  }
+
+  const sparks = snap.sparklines || {};
+  tbody.innerHTML = filtered
+    .map((s) => {
+      const sym = s.symbol;
+      const price = state.livePrices[sym] ?? s.current_price;
+      const mState = (snap.market_states || {})[sym] || "";
+      const selected = state.selectedSymbol === sym ? "selected" : "";
+      const slCap = `${s.suggested_sl_pct ?? "--"}% / ${s.suggested_position_usd ? "$" + fmtNum(s.suggested_position_usd, 0) : "--"}`;
+
+      return `
+        <tr class="clickable-row ${selected}" data-symbol="${escapeHtml(sym)}">
+          <td>
+            <div class="sym-cell">
+              <div class="sym-top">
+                <strong>${escapeHtml(sym)}</strong>
+                ${stateBadge(mState)}
+              </div>
+              <small>${escapeHtml(s.name)}</small>
+            </div>
+          </td>
+          <td class="num mono"><strong data-price-cell="${escapeHtml(sym)}">${fmtPrice(price, sym)}</strong></td>
+          <td class="spark-cell">${buildSparklineSvg(sparks[sym], 72, 22)}</td>
+          <td class="num mono">
+            <div class="stack-cell">
+              <span class="${clsSign(s.change_1d_pct)}">${fmtPct(s.change_1d_pct)}</span>
+              <small class="${clsSign(s.change_1h_pct)}">1H ${fmtPct(s.change_1h_pct)}</small>
+            </div>
+          </td>
+          <td>${buildScoreBarHtml(s.weighted_score, s.rating_5_tier)}</td>
+          <td>${buildRsiBarHtml(s.rsi_4h)}</td>
+          <td class="num mono">
+            <div class="stack-cell">
+              <span class="pos">${fmtPrice(s.support_near, sym)}</span>
+              <small class="neg">${fmtPrice(s.resistance_near, sym)}</small>
+            </div>
+          </td>
+          <td class="num mono">
+            <div class="stack-cell">
+              <span>${slCap}</span>
+              <small>TP1 ${fmtPrice(s.tp1_price, sym)}</small>
+            </div>
+          </td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  tbody.querySelectorAll("tr[data-symbol]").forEach((tr) => {
+    tr.addEventListener("click", () => selectAsset(tr.dataset.symbol));
+  });
+
+  if (!state.selectedSymbol && filtered.length > 0) {
+    selectAsset(filtered[0].symbol);
+  }
+}
+
+function renderShortTable() {
+  const snap = state.snapshot;
+  const tbody = $("short-tbody");
+  if (!snap || !snap.short_summaries) return;
+
+  const filtered = getFilteredSummaries(snap.short_summaries);
+  tbody.innerHTML = filtered
+    .map((s) => {
+      const sym = s.symbol;
+      const price = state.livePrices[sym] ?? s.current_price;
+      return `
+        <tr class="clickable-row" data-short-symbol="${escapeHtml(sym)}">
+          <td><strong>${escapeHtml(sym)}</strong></td>
+          <td class="num mono" data-price-cell="${escapeHtml(sym)}">${fmtPrice(price, sym)}</td>
+          <td class="num mono muted">${fmtPct(s.chg_15m_pct)} / ${fmtPct(s.chg_30m_pct)} / ${fmtPct(s.chg_1h_pct)}</td>
+          <td>${buildScoreBarHtml(s.short_weighted_score, s.short_rating)}</td>
+          <td class="num mono ${clsSign(s.context_4h_score)}">${fmtNum(s.context_4h_score, 1)}</td>
+          <td>${buildRsiBarHtml(s.rsi_15m)}</td>
+          <td class="num mono muted">${fmtPrice(s.s1_1h, sym)} / ${fmtPrice(s.r1_1h, sym)}</td>
+          <td class="num mono">${s.short_sl_pct ?? "--"}% / ${s.short_pos_usd ? "$" + fmtNum(s.short_pos_usd, 0) : "--"}</td>
+          <td class="trigger-cell">${escapeHtml(s.short_signal)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  tbody.querySelectorAll("tr[data-short-symbol]").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      document.querySelector('.tab-btn[data-tab="overview"]').click();
+      selectAsset(tr.dataset.shortSymbol);
+    });
+  });
+}
+
+function renderMacroAndDeriv() {
+  const snap = state.snapshot;
+  if (!snap) return;
+
+  $("deriv-tbody").innerHTML = (snap.derivatives || [])
+    .map((d) => {
+      const oiM = d.open_interest_usd ? d.open_interest_usd / 1e6 : null;
+      return `
+        <tr>
+          <td><strong>${escapeHtml(d.symbol)}</strong></td>
+          <td class="num mono">${fmtNum(d.mark_price, 2)}</td>
+          <td class="num mono ${clsSign(d.basis_pct)}">${fmtNum(d.basis_pct, 3)}%</td>
+          <td class="num mono ${clsSign(d.funding_rate_pct)}">${fmtNum(d.funding_rate_pct, 4)}%</td>
+          <td class="num mono">${fmtNum(d.annualized_funding_pct, 2)}%</td>
+          <td class="num mono">${oiM ? "$" + fmtNum(oiM, 1) + "M" : "--"}</td>
+          <td class="num mono">${fmtNum(d.long_short_ratio, 2)}</td>
+          <td class="num mono">${fmtNum(d.taker_buy_sell_ratio, 2)}</td>
+          <td class="muted">${escapeHtml(d.sentiment_note)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  $("macro-tbody").innerHTML = (snap.macros || [])
+    .map(
+      (m) => `
+      <tr>
+        <td><strong>${escapeHtml(m.symbol)}</strong></td>
+        <td class="muted">${escapeHtml(m.name)}</td>
+        <td class="mono">${escapeHtml(m.timeframe)}</td>
+        <td class="num mono">${fmtNum(m.close, 2)}</td>
+        <td class="num mono ${clsSign(m.change_pct)}">${fmtPct(m.change_pct)}</td>
+        <td class="num mono">${fmtNum(m.rsi14, 1)}</td>
+        <td class="muted">${escapeHtml(m.structure)}</td>
+        <td class="num mono ${clsSign(m.tf_score)}">${fmtNum(m.tf_score, 1)}</td>
+        <td class="mono muted">${escapeHtml(m.candle_time_local)}</td>
+      </tr>
+    `
+    )
+    .join("");
+}
+
+function evaluateOrderClientSide(order) {
+  const live = state.livePrices[order.symbol] ?? order.live_price;
+  if (!live || !order.entry) return order;
+  const isShort = String(order.direction || "").toLowerCase().includes("short");
+  const distEntry = ((live - order.entry) / order.entry) * 100;
+  const slDist = Math.abs(order.sl - order.entry);
+  let unrealPnl = order.unrealized_pnl_usd;
+  let unrealR = order.unrealized_r;
+  let distSl = order.dist_to_sl_pct;
+  let distTp1 = order.dist_to_tp1_pct;
+  let distTp2 = order.dist_to_tp2_pct;
+  let alert = order.alert;
+
+  if (order.status === "Đang mở") {
+    const move = isShort ? order.entry - live : live - order.entry;
+    if (order.capital_usd) unrealPnl = order.capital_usd * (move / order.entry);
+    if (slDist > 0) unrealR = move / slDist;
+    distSl = isShort ? ((order.sl - live) / live) * 100 : ((live - order.sl) / live) * 100;
+    if (order.tp1) distTp1 = isShort ? ((live - order.tp1) / live) * 100 : ((order.tp1 - live) / live) * 100;
+    if (order.tp2) distTp2 = isShort ? ((live - order.tp2) / live) * 100 : ((order.tp2 - live) / live) * 100;
+
+    if (distSl <= 0) alert = "CẢNH BÁO: Giá đã chạm/vượt SL!";
+    else if (distSl <= 1.5) alert = `Cảnh báo: Chỉ cách SL ${distSl.toFixed(2)}%`;
+    else if (distTp2 !== null && distTp2 !== undefined && distTp2 <= 0) alert = "TÍN HIỆU: Đã chạm vùng TP2!";
+    else if (distTp1 !== null && distTp1 !== undefined && distTp1 <= 0) alert = "TÍN HIỆU: Đã chạm vùng TP1 (Chốt 50% + BE)";
+    else alert = "Theo dõi bình thường";
+  } else if (order.status === "Chờ khớp") {
+    const hit = (isShort && live >= order.entry) || (!isShort && live <= order.entry);
+    alert = hit ? "CHÚ Ý: Giá đã chạm/vượt vùng Entry chờ khớp!" : `Cách Entry ${Math.abs(distEntry).toFixed(2)}%`;
+  }
+
+  return {
+    ...order,
+    live_price: live,
+    unrealized_pnl_usd: unrealPnl,
+    unrealized_r: unrealR,
+    dist_to_entry_pct: distEntry,
+    dist_to_sl_pct: distSl,
+    dist_to_tp1_pct: distTp1,
+    dist_to_tp2_pct: distTp2,
+    alert,
+  };
+}
+
+function renderOrdersAndHeat() {
+  const snap = state.snapshot;
+  if (!snap) return;
+
+  const active = (snap.active_orders || []).map(evaluateOrderClientSide);
+  let openRisk = 0;
+  let totalPnl = 0;
+  let openCnt = 0;
+  let pendingCnt = 0;
+
+  for (const o of active) {
+    if (o.status === "Đang mở") {
+      openCnt++;
+      if (o.capital_usd && o.entry > 0) {
+        openRisk += (o.capital_usd * Math.abs(o.entry - o.sl)) / o.entry;
+      }
+      if (o.unrealized_pnl_usd !== null && o.unrealized_pnl_usd !== undefined) {
+        totalPnl += o.unrealized_pnl_usd;
+      }
+    } else if (o.status === "Chờ khớp") {
+      pendingCnt++;
+    }
+  }
+
+  const heatPct = (openRisk / 300) * 100;
+  $("heat-risk").textContent = `$${fmtNum(openRisk, 2)}`;
+  const pnlEl = $("heat-pnl");
+  pnlEl.textContent = `${totalPnl >= 0 ? "+" : "-"}$${fmtNum(Math.abs(totalPnl), 2)}`;
+  pnlEl.className = `mono big-num ${clsSign(totalPnl)}`;
+
+  const fill = $("heat-fill");
+  fill.style.width = `${Math.min(100, heatPct)}%`;
+  fill.className = `heat-fill ${heatPct > 100 ? "danger" : heatPct >= 70 ? "warn" : ""}`;
+
+  const badge = $("heat-badge");
+  if (openRisk > 300) {
+    badge.className = "badge badge-bear";
+    badge.textContent = "Vượt hạn mức";
+  } else if (heatPct >= 70) {
+    badge.className = "badge badge-amber";
+    badge.textContent = "Cẩn trọng";
+  } else {
+    badge.className = "badge badge-bull";
+    badge.textContent = "Hợp lệ";
+  }
+  $("heat-pct-label").textContent = `${heatPct.toFixed(1)}% hạn mức $300`;
+  $("heat-counts").textContent = `Mở: ${openCnt} | Chờ: ${pendingCnt}`;
+
+  const listEl = $("active-orders-list");
+  if (active.length === 0) {
+    listEl.innerHTML = `<div class="empty-box">Chưa có lệnh đang mở hoặc chờ khớp. Bấm "Thêm lệnh" hoặc chọn mã rồi bấm "Đặt lệnh mã này".</div>`;
+  } else {
+    listEl.innerHTML = active
+      .map((o) => {
+        const alertCls =
+          o.alert.includes("chạm/vượt SL")
+            ? "alert-danger"
+            : o.alert.includes("cách SL") || o.alert.includes("Entry chờ khớp")
+            ? "alert-warn"
+            : o.alert.includes("TP")
+            ? "alert-good"
+            : "";
+        const pnlStr =
+          o.unrealized_pnl_usd !== null && o.unrealized_pnl_usd !== undefined
+            ? `${o.unrealized_pnl_usd >= 0 ? "+" : "-"}$${fmtNum(Math.abs(o.unrealized_pnl_usd), 2)} (${o.unrealized_r >= 0 ? "+" : ""}${fmtNum(o.unrealized_r, 2)}R)`
+            : "--";
+        return `
+          <div class="order-item ${alertCls}">
+            <div class="order-top">
+              <strong>${escapeHtml(o.symbol)} <span class="muted">(${escapeHtml(o.timeframe)})</span></strong>
+              <span class="badge ${o.status === "Đang mở" ? "badge-accent" : "badge-amber"}">${escapeHtml(o.status)}</span>
+            </div>
+            <div class="order-meta">${escapeHtml(o.direction)}</div>
+            <div class="order-grid mono">
+              <span>Live: <strong>${fmtPrice(o.live_price, o.symbol)}</strong></span>
+              <span>Entry: ${fmtPrice(o.entry, o.symbol)}</span>
+              <span>SL: ${fmtPrice(o.sl, o.symbol)} (${o.dist_to_sl_pct !== null && o.dist_to_sl_pct !== undefined ? o.dist_to_sl_pct.toFixed(2) + "%" : "--"})</span>
+              <span>Vốn: ${o.capital_usd ? "$" + fmtNum(o.capital_usd, 0) : "--"}</span>
+            </div>
+            ${o.status === "Đang mở" ? `<div class="order-meta mono ${clsSign(o.unrealized_pnl_usd)}" style="margin-top:6px">PnL: <strong>${pnlStr}</strong></div>` : ""}
+            <div class="order-alert-bar">${escapeHtml(o.alert)}</div>
+            <div class="order-btns">
+              <button type="button" class="btn btn-secondary btn-sm" data-close-order="${o.row_num}">Đóng / Sửa</button>
+              <button type="button" class="btn btn-danger btn-sm" data-del-order="${o.row_num}">Xóa</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    listEl.querySelectorAll("[data-close-order]").forEach((btn) => {
+      btn.addEventListener("click", () => openEditOrderModal(Number(btn.dataset.closeOrder)));
+    });
+    listEl.querySelectorAll("[data-del-order]").forEach((btn) => {
+      btn.addEventListener("click", () => deleteOrder(Number(btn.dataset.delOrder)));
+    });
+  }
+
+  renderJournalTab();
+}
+
+function renderJournalTab() {
+  const snap = state.snapshot;
+  if (!snap) return;
+  const p = snap.performance || {};
+  $("perf-summary").innerHTML = `
+    <div class="perf-tile"><span>Tổng lệnh / Đã đóng</span><strong class="mono">${p.total_orders || 0} / ${p.closed_orders || 0}</strong></div>
+    <div class="perf-tile"><span>Tỷ lệ thắng (Win Rate)</span><strong class="mono">${fmtNum(p.win_rate_pct, 1)}% (${p.wins || 0}W - ${p.losses || 0}L)</strong></div>
+    <div class="perf-tile"><span>Lãi / Lỗ ròng</span><strong class="mono ${clsSign(p.net_pnl_usd)}">${(p.net_pnl_usd || 0) >= 0 ? "+" : "-"}$${fmtNum(Math.abs(p.net_pnl_usd || 0), 2)}</strong></div>
+    <div class="perf-tile"><span>Profit Factor</span><strong class="mono">${fmtNum(p.profit_factor, 2)}</strong></div>
+  `;
+
+  const tbody = $("journal-tbody");
+  const orders = snap.all_orders || [];
+  if (orders.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="13" class="empty-cell">Chưa có lệnh nào trong cơ sở dữ liệu nội bộ.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = orders
+    .map(
+      (o) => `
+      <tr>
+        <td class="mono muted">#${o.id}</td>
+        <td class="mono muted">${escapeHtml(o.order_time)}</td>
+        <td><strong>${escapeHtml(o.symbol)}</strong></td>
+        <td class="mono">${escapeHtml(o.timeframe)}</td>
+        <td>${escapeHtml(o.direction)}</td>
+        <td><span class="badge ${o.status === "Đang mở" ? "badge-accent" : o.status === "Chốt lời" ? "badge-bull" : o.status === "Cắt lỗ" ? "badge-bear" : "badge-neutral"}">${escapeHtml(o.status)}</span></td>
+        <td class="num mono">${fmtPrice(o.entry, o.symbol)}</td>
+        <td class="num mono">${fmtPrice(o.sl, o.symbol)}</td>
+        <td class="num mono muted">${fmtPrice(o.tp1, o.symbol)} / ${fmtPrice(o.tp2, o.symbol)}</td>
+        <td class="num mono">${o.capital_usd ? "$" + fmtNum(o.capital_usd, 0) : "--"}</td>
+        <td class="num mono">${fmtPrice(o.exit_price, o.symbol)}</td>
+        <td class="num mono ${clsSign(o.pnl_usd)}">${o.pnl_usd !== null && o.pnl_usd !== undefined ? fmtNum(o.pnl_usd, 2) : "--"}</td>
+        <td>
+          <button type="button" class="btn btn-secondary btn-sm" data-j-edit="${o.id}">Sửa</button>
+          <button type="button" class="btn btn-danger btn-sm" data-j-del="${o.id}">Xóa</button>
+        </td>
+      </tr>
+    `
+    )
+    .join("");
+
+  tbody.querySelectorAll("[data-j-edit]").forEach((b) => b.addEventListener("click", () => openEditOrderModal(Number(b.dataset.jEdit))));
+  tbody.querySelectorAll("[data-j-del]").forEach((b) => b.addEventListener("click", () => deleteOrder(Number(b.dataset.jDel))));
+}
+
+async function selectAsset(symbol) {
+  state.selectedSymbol = symbol;
+  state.hoverCandleIdx = null;
+  document.querySelectorAll("#overview-tbody tr[data-symbol]").forEach((tr) => {
+    tr.classList.toggle("selected", tr.dataset.symbol === symbol);
+  });
+  document.querySelectorAll("#heatmap-grid [data-tile-symbol]").forEach((el) => {
+    el.classList.toggle("selected", el.dataset.tileSymbol === symbol);
+  });
+  try {
+    const res = await fetch(`/api/asset/${encodeURIComponent(symbol)}`);
+    if (!res.ok) return;
+    state.assetDetail = await res.json();
+    renderDetailDrawer();
+  } catch (_) {}
+}
+
+function renderPriceLadder(summary, price, sym) {
+  const el = $("price-ladder");
+  if (!summary || !summary.support_near || !summary.resistance_near || !price) {
+    el.hidden = true;
+    return;
+  }
+  const sup = Number(summary.support_near);
+  const res = Number(summary.resistance_near);
+  const lo = Math.min(sup, price) * 0.995;
+  const hi = Math.max(res, price) * 1.005;
+  const span = Math.max(hi - lo, 0.0001);
+  const posPct = Math.max(2, Math.min(98, ((price - lo) / span) * 100));
+
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="ladder-labels mono">
+      <span class="pos">Hỗ trợ gần: <strong>${fmtPrice(sup, sym)}</strong></span>
+      <span>Hiện tại: <strong>${fmtPrice(price, sym)}</strong> (TP1: ${fmtPrice(summary.tp1_price, sym)} | TP2: ${fmtPrice(summary.tp2_price, sym)})</span>
+      <span class="neg">Kháng cự gần: <strong>${fmtPrice(res, sym)}</strong></span>
+    </div>
+    <div class="ladder-track">
+      <div class="ladder-pin" style="left:${posPct.toFixed(1)}%" title="Giá hiện tại ${fmtPrice(price, sym)}"></div>
+    </div>
+  `;
+}
+
+function renderDetailDrawer() {
+  const detail = state.assetDetail;
+  if (!detail) return;
+  const sym = detail.symbol;
+  const tfData = (detail.timeframes || {})[state.selectedTf];
+  const price = state.livePrices[sym] ?? detail.live_price;
+  const summ = detail.summary;
+
+  $("drawer-symbol").textContent = `${sym} — ${summ ? summ.name : ""}`;
+  $("drawer-price").textContent = `${fmtPrice(price, sym)} ${summ ? summ.currency : ""}`;
+  const chgEl = $("drawer-chg");
+  if (summ && summ.change_1d_pct !== null && summ.change_1d_pct !== undefined) {
+    chgEl.textContent = `1D ${fmtPct(summ.change_1d_pct)}`;
+    chgEl.className = `mono drawer-chg ${clsSign(summ.change_1d_pct)}`;
+  } else {
+    chgEl.textContent = "";
+  }
+  $("btn-quick-order").hidden = !summ;
+
+  const stEl = $("drawer-state");
+  if (tfData && tfData.market_state) {
+    stEl.hidden = false;
+    stEl.textContent = tfData.market_state;
+    stEl.className = `badge ${tfData.market_state.includes("24/7") || tfData.market_state === "REGULAR" ? "badge-bull" : "badge-accent"}`;
+  } else {
+    stEl.hidden = true;
+  }
+
+  renderPriceLadder(summ, price, sym);
+
+  if (!tfData) {
+    $("chart-meta-note").textContent = `Không có dữ liệu khung ${state.selectedTf}`;
+    $("indicator-strip").innerHTML = "";
+    return;
+  }
+
+  $("chart-meta-note").textContent = `${tfData.timeframe} | ${tfData.candle_time_local} (${tfData.candle_status}) | ${tfData.source}`;
+  drawCandlestickAndRsi(tfData, sym);
+
+  const items = [
+    ["Điểm khung", `${tfData.tf_score >= 0 ? "+" : ""}${fmtNum(tfData.tf_score, 1)}`, clsSign(tfData.tf_score)],
+    ["RSI (14)", `${fmtNum(tfData.rsi14, 1)} (${tfData.rsi_status})`, ""],
+    ["MACD", tfData.macd_state || "--", ""],
+    ["Xếp lớp MA", tfData.ma_alignment || "--", ""],
+    ["Cấu trúc giá", tfData.structure || "--", ""],
+    ["Mẫu hình nến", tfData.candle_pattern || "--", ""],
+    ["ATR (14) %", `${fmtNum(tfData.atr_pct, 2)}%`, ""],
+    ["ADX (14)", fmtNum(tfData.adx14, 1), ""],
+    ["S1 / R1", `${fmtPrice(tfData.s1, sym)} / ${fmtPrice(tfData.r1, sym)}`, ""],
+    ["Trigger 1H", summ ? summ.trigger_1h : "--", ""],
+  ];
+
+  $("indicator-strip").innerHTML = items
+    .map(
+      ([label, val, cls]) => `
+      <div class="ind-box">
+        <span>${escapeHtml(label)}</span>
+        <strong class="mono ${cls}">${escapeHtml(val)}</strong>
+      </div>
+    `
+    )
+    .join("");
+}
+
+function updateChartHud(candles, idx, sym) {
+  const hud = $("chart-hud");
+  if (!candles || candles.length === 0) {
+    hud.textContent = "Chưa có dữ liệu nến.";
+    return;
+  }
+  const c = candles[idx !== null && idx >= 0 && idx < candles.length ? idx : candles.length - 1];
+  const chg = c.open > 0 ? ((c.close - c.open) / c.open) * 100 : 0;
+  hud.innerHTML =
+    `<span class="muted">${escapeHtml(c.time)}</span> ` +
+    `O <strong>${fmtPrice(c.open, sym)}</strong> ` +
+    `H <strong class="pos">${fmtPrice(c.high, sym)}</strong> ` +
+    `L <strong class="neg">${fmtPrice(c.low, sym)}</strong> ` +
+    `C <strong class="${clsSign(chg)}">${fmtPrice(c.close, sym)} (${fmtPct(chg)})</strong> ` +
+    `| Vol <strong>${fmtNum(c.volume, 0)}</strong>` +
+    (c.ema20 ? ` | EMA20 <span style="color:#38bdf8">${fmtPrice(c.ema20, sym)}</span>` : "") +
+    (c.rsi14 ? ` | RSI <span style="color:#a78bfa">${fmtNum(c.rsi14, 1)}</span>` : "");
+}
+
+function drawCandlestickAndRsi(tfData, sym) {
+  const canvas = $("candle-canvas");
+  const rsiCanvas = $("rsi-canvas");
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const width = Math.max(320, rect.width);
+  const height = 250;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, width, height);
+
+  const candles = (tfData.candles || []).slice(-48);
+  updateChartHud(candles, state.hoverCandleIdx, sym);
+  if (candles.length === 0) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "13px Plus Jakarta Sans, sans-serif";
+    ctx.fillText("Chưa có dữ liệu nến cho khung thời gian này.", 16, 40);
+    return;
+  }
+
+  const padL = 10;
+  const padR = 72;
+  const padT = 12;
+  const padB = 24;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+  const pricePlotH = plotH * 0.82;
+  const volTopY = padT + pricePlotH + 4;
+  const volH = plotH - pricePlotH - 4;
+
+  let minP = Infinity;
+  let maxP = -Infinity;
+  let maxVol = 0;
+  for (const c of candles) {
+    minP = Math.min(minP, c.low);
+    maxP = Math.max(maxP, c.high);
+    maxVol = Math.max(maxVol, c.volume || 0);
+    if (c.ema20) {
+      minP = Math.min(minP, c.ema20);
+      maxP = Math.max(maxP, c.ema20);
+    }
+    if (c.ema50) {
+      minP = Math.min(minP, c.ema50);
+      maxP = Math.max(maxP, c.ema50);
+    }
+  }
+  const span = Math.max(maxP - minP, minP * 0.004 || 1);
+  minP -= span * 0.06;
+  maxP += span * 0.06;
+
+  const yOf = (p) => padT + ((maxP - p) / (maxP - minP)) * pricePlotH;
+  const stepX = plotW / candles.length;
+  const bodyW = Math.max(3, Math.min(12, stepX * 0.62));
+  state.lastChartGeom = { padL, plotW, stepX, candles, sym, tfData };
+
+  // Horizontal grid + price scale
+  ctx.strokeStyle = "#1f2836";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "11px JetBrains Mono, monospace";
+  const gridSteps = 4;
+  for (let i = 0; i <= gridSteps; i++) {
+    const p = maxP - ((maxP - minP) * i) / gridSteps;
+    const y = Math.round(yOf(p)) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(width - padR, y);
+    ctx.stroke();
+    ctx.fillText(fmtPrice(p, sym), width - padR + 6, y + 4);
+  }
+
+  // S1 / R1 dashed reference levels
+  const drawRefLine = (val, color, label, below = false) => {
+    if (!val || val < minP || val > maxP) return;
+    const y = yOf(val);
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(width - padR, y);
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.fillText(label, padL + 4, below ? y + 11 : y - 4);
+    ctx.restore();
+  };
+  drawRefLine(tfData.r1, "rgba(240, 93, 94, 0.72)", `R1 ${fmtPrice(tfData.r1, sym)}`, false);
+  drawRefLine(tfData.s1, "rgba(34, 197, 139, 0.72)", `S1 ${fmtPrice(tfData.s1, sym)}`, true);
+
+  // Volume Histogram + Candlesticks
+  candles.forEach((c, idx) => {
+    const cx = padL + idx * stepX + stepX / 2;
+    const isUp = c.close >= c.open;
+    const color = isUp ? "#22c58b" : "#f05d5e";
+
+    if (maxVol > 0 && c.volume > 0) {
+      const vh = Math.max(1.5, (c.volume / maxVol) * volH);
+      ctx.fillStyle = isUp ? "rgba(34, 197, 139, 0.28)" : "rgba(240, 93, 94, 0.28)";
+      ctx.fillRect(cx - bodyW / 2, volTopY + (volH - vh), bodyW, vh);
+    }
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(cx, yOf(c.high));
+    ctx.lineTo(cx, yOf(c.low));
+    ctx.stroke();
+
+    const yO = yOf(c.open);
+    const yC = yOf(c.close);
+    const top = Math.min(yO, yC);
+    const h = Math.max(1.5, Math.abs(yC - yO));
+    ctx.fillStyle = color;
+    ctx.fillRect(cx - bodyW / 2, top, bodyW, h);
+  });
+
+  // EMA lines
+  const drawLine = (key, color) => {
+    ctx.beginPath();
+    let started = false;
+    candles.forEach((c, idx) => {
+      const v = c[key];
+      if (v === null || v === undefined) return;
+      const x = padL + idx * stepX + stepX / 2;
+      const y = yOf(v);
+      if (!started) {
+        ctx.moveTo(x, y);
+        started = true;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    });
+    if (started) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+  };
+  drawLine("ema20", "#38bdf8");
+  drawLine("ema50", "#e6a832");
+
+  // Hover crosshair
+  if (state.hoverCandleIdx !== null && state.hoverCandleIdx >= 0 && state.hoverCandleIdx < candles.length) {
+    const c = candles[state.hoverCandleIdx];
+    const cx = padL + state.hoverCandleIdx * stepX + stepX / 2;
+    const cy = yOf(c.close);
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx, padT);
+    ctx.lineTo(cx, height - padB);
+    ctx.moveTo(padL, cy);
+    ctx.lineTo(width - padR, cy);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Time labels along bottom
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "10.5px JetBrains Mono, monospace";
+  const labelCount = Math.min(5, candles.length);
+  for (let i = 0; i < labelCount; i++) {
+    const idx = Math.floor((i * (candles.length - 1)) / Math.max(1, labelCount - 1));
+    const c = candles[idx];
+    const x = padL + idx * stepX;
+    ctx.fillText(c.time.slice(5), Math.min(x, width - padR - 64), height - 6);
+  }
+
+  // Dedicated RSI(14) sub-canvas
+  const rHeight = 68;
+  rsiCanvas.width = Math.round(width * dpr);
+  rsiCanvas.height = Math.round(rHeight * dpr);
+  const rctx = rsiCanvas.getContext("2d");
+  rctx.scale(dpr, dpr);
+  rctx.clearRect(0, 0, width, rHeight);
+
+  const rTop = 8;
+  const rH = rHeight - 16;
+  const yRsi = (v) => rTop + ((100 - v) / 100) * rH;
+
+  // 30-70 band shading
+  rctx.fillStyle = "rgba(167, 139, 250, 0.07)";
+  rctx.fillRect(padL, yRsi(70), plotW, yRsi(30) - yRsi(70));
+
+  [70, 50, 30].forEach((lvl) => {
+    const y = Math.round(yRsi(lvl)) + 0.5;
+    rctx.save();
+    rctx.setLineDash(lvl === 50 ? [2, 3] : [4, 4]);
+    rctx.strokeStyle = lvl === 70 ? "rgba(240,93,94,0.45)" : lvl === 30 ? "rgba(34,197,139,0.45)" : "#273142";
+    rctx.beginPath();
+    rctx.moveTo(padL, y);
+    rctx.lineTo(width - padR, y);
+    rctx.stroke();
+    rctx.restore();
+    rctx.fillStyle = "#94a3b8";
+    rctx.font = "10px JetBrains Mono, monospace";
+    rctx.fillText(String(lvl), width - padR + 6, y + 3);
+  });
+
+  rctx.beginPath();
+  let rStart = false;
+  candles.forEach((c, idx) => {
+    if (c.rsi14 === null || c.rsi14 === undefined) return;
+    const x = padL + idx * stepX + stepX / 2;
+    const y = yRsi(c.rsi14);
+    if (!rStart) {
+      rctx.moveTo(x, y);
+      rStart = true;
+    } else {
+      rctx.lineTo(x, y);
+    }
+  });
+  if (rStart) {
+    rctx.strokeStyle = "#a78bfa";
+    rctx.lineWidth = 1.6;
+    rctx.stroke();
+  }
+}
+
+function applyLivePriceTick(sym, price) {
+  const prev = state.livePrices[sym];
+  state.prevPrices[sym] = prev;
+  state.livePrices[sym] = price;
+
+  const cells = document.querySelectorAll(`[data-price-cell="${sym}"]`);
+  cells.forEach((cell) => {
+    cell.textContent = fmtPrice(price, sym);
+    if (prev !== undefined && price !== prev) {
+      cell.classList.remove("flash-up", "flash-down");
+      void cell.offsetWidth;
+      cell.classList.add(price > prev ? "flash-up" : "flash-down");
+    }
+  });
+
+  if (state.selectedSymbol === sym && state.assetDetail) {
+    $("drawer-price").textContent = `${fmtPrice(price, sym)} ${state.assetDetail.summary ? state.assetDetail.summary.currency : ""}`;
+    renderPriceLadder(state.assetDetail.summary, price, sym);
+  }
+  $("price-time").textContent = new Date().toTimeString().slice(0, 8);
+}
+
+function connectBinanceWS() {
+  const streams = Object.keys(BINANCE_STREAMS)
+    .map((s) => `${s.toLowerCase()}@miniTicker`)
+    .join("/");
+  let ws;
+  try {
+    ws = new WebSocket(`wss://stream.binance.com:9443/stream?streams=${streams}`);
+  } catch (_) {
+    return;
+  }
+  ws.onopen = () => {
+    state.wsConnected = true;
+    updateConnStatus();
+  };
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      const d = msg.data;
+      if (!d || !d.s || !d.c) return;
+      const sym = BINANCE_STREAMS[d.s];
+      if (!sym) return;
+      applyLivePriceTick(sym, Number(d.c));
+      if (state.snapshot && state.snapshot.active_orders && state.snapshot.active_orders.some((o) => o.symbol === sym)) {
+        renderOrdersAndHeat();
+      }
+    } catch (_) {}
+  };
+  ws.onclose = () => {
+    state.wsConnected = false;
+    updateConnStatus();
+    setTimeout(connectBinanceWS, 5000);
+  };
+  ws.onerror = () => ws.close();
+}
+
+function connectSSE() {
+  const es = new EventSource("/api/stream");
+  es.onopen = () => {
+    state.sseConnected = true;
+    updateConnStatus();
+  };
+  es.addEventListener("tick", (ev) => {
+    try {
+      const data = JSON.parse(ev.data);
+      const oldUpdated = state.snapshot ? state.snapshot.updated_at_local : "";
+      if (data.live_prices) {
+        Object.entries(data.live_prices).forEach(([sym, p]) => {
+          if (state.wsConnected && ["BTC", "ETH", "SOL", "BNB"].includes(sym)) return;
+          applyLivePriceTick(sym, Number(p));
+        });
+      }
+      if (state.snapshot) {
+        state.snapshot.active_orders = data.active_orders || state.snapshot.active_orders;
+        state.snapshot.portfolio_heat = data.portfolio_heat || state.snapshot.portfolio_heat;
+        state.snapshot.price_updated_at_local = data.price_updated_at_local;
+        renderOrdersAndHeat();
+      }
+      if (data.updated_at_local && data.updated_at_local !== oldUpdated) {
+        loadSnapshot();
+      }
+    } catch (_) {}
+  });
+  es.onerror = () => {
+    state.sseConnected = false;
+    updateConnStatus();
+  };
+}
+
+async function loadSnapshot() {
+  try {
+    const res = await fetch("/api/snapshot");
+    if (!res.ok) return;
+    const snap = await res.json();
+    state.snapshot = snap;
+    Object.entries(snap.live_prices || {}).forEach(([sym, p]) => {
+      if (!(state.wsConnected && ["BTC", "ETH", "SOL", "BNB"].includes(sym))) {
+        state.livePrices[sym] = Number(p);
+      }
+    });
+    renderTopHeader();
+    renderHeatmap();
+    renderOverviewTable();
+    renderShortTable();
+    renderMacroAndDeriv();
+    renderOrdersAndHeat();
+    if (state.selectedSymbol) {
+      selectAsset(state.selectedSymbol);
+    }
+  } catch (_) {
+    showToast("Không tải được dữ liệu từ máy chủ.");
+  }
+}
+
+/* Modal & Order CRUD */
+function openAddOrderModal(prefillSummary = null) {
+  $("modal-title").textContent = prefillSummary ? `Đặt lệnh nhanh — ${prefillSummary.symbol}` : "Thêm lệnh giao dịch";
+  $("f-id").value = "";
+  $("order-form").reset();
+  const sym = prefillSummary ? prefillSummary.symbol : state.selectedSymbol || "BTC";
+  $("f-symbol").value = sym;
+  const live = state.livePrices[sym] ?? (prefillSummary ? prefillSummary.current_price : null);
+  if (live) $("f-entry").value = live;
+  if (prefillSummary) {
+    const isLong = prefillSummary.weighted_score >= 0;
+    $("f-direction").value = isLong ? "Long / Theo xu hướng 4H" : "Short / Theo xu hướng 4H";
+    if (prefillSummary.suggested_sl_pct && live) {
+      const ratio = prefillSummary.suggested_sl_pct / 100;
+      const slPrice = isLong ? live * (1 - ratio) : live * (1 + ratio);
+      $("f-sl").value = Number(slPrice.toFixed(sym === "FPT" ? 0 : 2));
+    }
+    if (prefillSummary.tp1_price) $("f-tp1").value = prefillSummary.tp1_price;
+    if (prefillSummary.tp2_price) $("f-tp2").value = prefillSummary.tp2_price;
+    if (prefillSummary.suggested_position_usd) $("f-capital").value = prefillSummary.suggested_position_usd;
+  }
+  $("order-modal").showModal();
+}
+
+function openEditOrderModal(orderId) {
+  const o = (state.snapshot?.all_orders || []).find((item) => item.id === orderId);
+  if (!o) return;
+  $("modal-title").textContent = `Cập nhật lệnh #${o.id} (${o.symbol})`;
+  $("f-id").value = o.id;
+  $("f-symbol").value = o.symbol;
+  $("f-timeframe").value = o.timeframe || "4H";
+  $("f-direction").value = o.direction || "";
+  $("f-status").value = o.status || "Đang mở";
+  $("f-entry").value = o.entry ?? "";
+  $("f-sl").value = o.sl ?? "";
+  $("f-tp1").value = o.tp1 ?? "";
+  $("f-tp2").value = o.tp2 ?? "";
+  $("f-capital").value = o.capital_usd ?? "";
+  $("f-exit").value = o.exit_price ?? (state.livePrices[o.symbol] || "");
+  $("f-note").value = o.note || "";
+  $("order-modal").showModal();
+}
+
+async function saveOrderForm(ev) {
+  ev.preventDefault();
+  const id = $("f-id").value;
+  const payload = {
+    symbol: $("f-symbol").value,
+    timeframe: $("f-timeframe").value,
+    direction: $("f-direction").value,
+    status: $("f-status").value,
+    entry: Number($("f-entry").value),
+    sl: Number($("f-sl").value),
+    tp1: $("f-tp1").value ? Number($("f-tp1").value) : null,
+    tp2: $("f-tp2").value ? Number($("f-tp2").value) : null,
+    capital_usd: $("f-capital").value ? Number($("f-capital").value) : null,
+    exit_price: $("f-exit").value ? Number($("f-exit").value) : null,
+    note: $("f-note").value,
+  };
+  const url = id ? `/api/orders/${id}` : "/api/orders";
+  const method = id ? "PATCH" : "POST";
+  const res = await fetch(url, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    showToast(err.detail || "Không lưu được lệnh.");
+    return;
+  }
+  $("order-modal").close();
+  showToast(id ? "Đã cập nhật lệnh." : "Đã thêm lệnh mới.");
+  await loadSnapshot();
+}
+
+async function deleteOrder(orderId) {
+  const res = await fetch(`/api/orders/${orderId}`, { method: "DELETE" });
+  if (res.ok) {
+    showToast(`Đã xóa lệnh #${orderId}.`);
+    await loadSnapshot();
+  }
+}
+
+/* Bind UI Events */
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach((b) => {
+      b.classList.toggle("active", b === btn);
+      b.setAttribute("aria-selected", b === btn ? "true" : "false");
+    });
+    document.querySelectorAll(".tab-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === `panel-${btn.dataset.tab}`);
+    });
+    $("filter-bar").style.display = btn.dataset.tab === "overview" || btn.dataset.tab === "short" ? "flex" : "none";
+  });
+});
+
+document.querySelectorAll(".pill-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.categoryFilter = btn.dataset.cat;
+    document.querySelectorAll(".pill-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    renderHeatmap();
+    renderOverviewTable();
+    renderShortTable();
+  });
+});
+
+$("search-input").addEventListener("input", (ev) => {
+  state.searchQuery = ev.target.value;
+  renderHeatmap();
+  renderOverviewTable();
+  renderShortTable();
+});
+
+$("sort-select").addEventListener("change", (ev) => {
+  state.sortBy = ev.target.value;
+  renderHeatmap();
+  renderOverviewTable();
+  renderShortTable();
+});
+
+document.querySelectorAll(".tf-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.selectedTf = btn.dataset.tf;
+    state.hoverCandleIdx = null;
+    document.querySelectorAll(".tf-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    renderDetailDrawer();
+  });
+});
+
+// Interactive crosshair on candlestick canvas
+$("candle-canvas").addEventListener("mousemove", (ev) => {
+  const g = state.lastChartGeom;
+  if (!g || !g.candles.length) return;
+  const rect = ev.target.getBoundingClientRect();
+  const x = ev.clientX - rect.left;
+  const idx = Math.floor((x - g.padL) / g.stepX);
+  const clamped = Math.max(0, Math.min(g.candles.length - 1, idx));
+  if (clamped !== state.hoverCandleIdx) {
+    state.hoverCandleIdx = clamped;
+    drawCandlestickAndRsi(g.tfData, g.sym);
+  }
+});
+
+$("candle-canvas").addEventListener("mouseleave", () => {
+  const g = state.lastChartGeom;
+  if (!g) return;
+  state.hoverCandleIdx = null;
+  drawCandlestickAndRsi(g.tfData, g.sym);
+});
+
+$("btn-quick-order").addEventListener("click", () => {
+  openAddOrderModal(state.assetDetail ? state.assetDetail.summary : null);
+});
+
+$("btn-refresh").addEventListener("click", async () => {
+  const btn = $("btn-refresh");
+  btn.disabled = true;
+  try {
+    await fetch("/api/refresh", { method: "POST" });
+    showToast("Đang làm mới đồ thị 16 tài sản & vĩ mô...");
+  } finally {
+    setTimeout(() => (btn.disabled = false), 4000);
+  }
+});
+
+$("btn-copy-prompt").addEventListener("click", async () => {
+  try {
+    const res = await fetch("/api/gemini-prompt");
+    const data = await res.json();
+    await navigator.clipboard.writeText(data.prompt);
+    showToast("Đã chép prompt đầy đủ cho Gemini vào clipboard.");
+  } catch (_) {
+    showToast("Không chép được prompt.");
+  }
+});
+
+$("btn-open-add").addEventListener("click", () => openAddOrderModal(null));
+$("btn-open-add-2").addEventListener("click", () => openAddOrderModal(null));
+$("btn-close-modal").addEventListener("click", () => $("order-modal").close());
+$("btn-cancel-modal").addEventListener("click", () => $("order-modal").close());
+$("order-form").addEventListener("submit", saveOrderForm);
+
+$("btn-sync-sheet").addEventListener("click", async () => {
+  const res = await fetch("/api/orders/sync-sheet", { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.detail || "Không đồng bộ được từ Google Sheet.");
+    return;
+  }
+  showToast(`Đã nhập ${data.imported} lệnh từ Google Sheet.`);
+  await loadSnapshot();
+});
+
+$("btn-tg-test").addEventListener("click", async () => {
+  const res = await fetch("/api/telegram/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  const data = await res.json().catch(() => ({}));
+  showToast(res.ok ? data.message : data.detail || "Chưa cấu hình Telegram.");
+});
+
+$("btn-tg-summary").addEventListener("click", async () => {
+  const res = await fetch("/api/telegram/send-summary", { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  showToast(res.ok ? data.message : data.detail || "Chưa cấu hình Telegram.");
+});
+
+window.addEventListener("resize", () => {
+  if (state.assetDetail && state.assetDetail.timeframes?.[state.selectedTf]) {
+    drawCandlestickAndRsi(state.assetDetail.timeframes[state.selectedTf], state.assetDetail.symbol);
+  }
+});
+
+// Boot
+loadSnapshot();
+connectBinanceWS();
+connectSSE();

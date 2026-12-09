@@ -1,0 +1,475 @@
+"""Telegram Bot notifier, order alert deduplicator, and 2-way command poller."""
+
+from __future__ import annotations
+
+import html
+import logging
+import os
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+
+import requests
+
+from src.models import (
+    ActiveOrderStatus,
+    AssetSummary,
+    MarketSentimentSnapshot,
+    ShortTimeframeSummary,
+    TimeframeSnapshot,
+)
+
+logger = logging.getLogger(__name__)
+
+TELEGRAM_API_BASE = "https://api.telegram.org/bot{token}/{method}"
+
+
+def _fmt_num(val: float | None, dec: int = 2, prefix: str = "", suffix: str = "") -> str:
+    if val is None:
+        return "N/A"
+    return f"{prefix}{val:,.{dec}f}{suffix}"
+
+
+def _esc(text: Any) -> str:
+    return html.escape(str(text or ""))
+
+
+def _rating_badge(rating: str) -> str:
+    r = rating.upper()
+    if "STRONG LONG" in r:
+        return "🟢🟢"
+    if "MILD LONG" in r:
+        return "🟢"
+    if "STRONG SHORT" in r:
+        return "🔴🔴"
+    if "MILD SHORT" in r:
+        return "🔴"
+    return "🟡"
+
+
+@dataclass
+class AlertDecision:
+    """Represents a deduplicated order alert ready to send to Telegram."""
+
+    order_key: str
+    level: str
+    message: str
+
+
+class AlertDeduplicator:
+    """Prevents repeated Telegram spam for the same order alert within a cooldown window."""
+
+    def __init__(self, cooldown_seconds: float = 1800.0) -> None:
+        self.cooldown_seconds = max(60.0, float(cooldown_seconds))
+        self._sent: dict[str, tuple[str, float]] = {}
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def classify_order_alert(order: ActiveOrderStatus) -> str | None:
+        if order.live_price is None:
+            return None
+        if order.status == "Đang mở":
+            if order.dist_to_sl_pct is not None and order.dist_to_sl_pct <= 0.0:
+                return "HIT_SL"
+            if order.dist_to_sl_pct is not None and order.dist_to_sl_pct <= 1.5:
+                return "NEAR_SL"
+            if order.dist_to_tp2_pct is not None and order.dist_to_tp2_pct <= 0.0:
+                return "HIT_TP2"
+            if order.dist_to_tp1_pct is not None and order.dist_to_tp1_pct <= 0.0:
+                return "HIT_TP1"
+            return None
+        if order.status == "Chờ khớp":
+            if "chạm/vượt vùng Entry" in order.alert or "chạm vùng Entry" in order.alert:
+                return "HIT_ENTRY"
+        return None
+
+    def evaluate(
+        self,
+        orders: list[ActiveOrderStatus],
+        now_ts: float | None = None,
+    ) -> list[AlertDecision]:
+        now = time.time() if now_ts is None else now_ts
+        decisions: list[AlertDecision] = []
+        active_keys: set[str] = set()
+
+        with self._lock:
+            for order in orders:
+                order_key = f"{order.row_num}:{order.symbol}:{order.direction}:{order.entry}"
+                active_keys.add(order_key)
+                level = self.classify_order_alert(order)
+                if level is None:
+                    self._sent.pop(order_key, None)
+                    continue
+
+                prev = self._sent.get(order_key)
+                should_fire = (
+                    prev is None
+                    or prev[0] != level
+                    or (now - prev[1]) >= self.cooldown_seconds
+                )
+                if should_fire:
+                    self._sent[order_key] = (level, now)
+                    decisions.append(
+                        AlertDecision(
+                            order_key=order_key,
+                            level=level,
+                            message=format_order_alert_html(order, level),
+                        )
+                    )
+
+            for stale in list(self._sent.keys()):
+                if stale not in active_keys:
+                    self._sent.pop(stale, None)
+
+        return decisions
+
+
+def format_order_alert_html(order: ActiveOrderStatus, level: str) -> str:
+    """Format an urgent single-order alert message in Telegram HTML."""
+    headers = {
+        "HIT_SL": "🚨 <b>CẢNH BÁO KHẨN: CHẠM / VƯỢT SL</b>",
+        "NEAR_SL": "⚠️ <b>CẢNH BÁO: GIÁ SÁT VÙNG SL (&lt;= 1.5%)</b>",
+        "HIT_TP1": "🎯 <b>TÍN HIỆU: CHẠM TP1 (Cân nhắc chốt 50% + dời BE)</b>",
+        "HIT_TP2": "🏆 <b>TÍN HIỆU: ĐÃ CHẠM MỤC TIÊU TP2!</b>",
+        "HIT_ENTRY": "🔔 <b>CHÚ Ý: GIÁ CHẠM VÙNG ENTRY CHỜ KHỚP</b>",
+    }
+    title = headers.get(level, "🔔 <b>CẢNH BÁO LỆNH</b>")
+    dec = 0 if order.symbol == "FPT" else 2
+    pnl_line = ""
+    if order.status == "Đang mở":
+        pnl_str = _fmt_num(order.unrealized_pnl_usd, 2, "$")
+        r_str = f"{order.unrealized_r:+.2f}R" if order.unrealized_r is not None else "N/A"
+        sl_str = f"{order.dist_to_sl_pct:.2f}%" if order.dist_to_sl_pct is not None else "N/A"
+        pnl_line = f"\nPnL tạm tính: <b>{pnl_str} ({r_str})</b> | Cách SL: <b>{sl_str}</b>"
+
+    return (
+        f"{title}\n"
+        f"Mã: <b>{_esc(order.symbol)}</b> ({_esc(order.timeframe)}) — {_esc(order.direction)}\n"
+        f"Trạng thái: {_esc(order.status)}\n"
+        f"Giá Live: <b>{_fmt_num(order.live_price, dec)}</b> | Entry: {_fmt_num(order.entry, dec)} | SL: {_fmt_num(order.sl, dec)}\n"
+        f"TP1: {_fmt_num(order.tp1, dec)} | TP2: {_fmt_num(order.tp2, dec)}"
+        f"{pnl_line}\n"
+        f"Ghi chú: {_esc(order.alert)}"
+    )
+
+
+def format_summary_html(
+    summaries: list[AssetSummary],
+    sentiment: MarketSentimentSnapshot | None,
+    macro_snapshots: dict[str, dict[str, TimeframeSnapshot]],
+    updated_at_local: str,
+) -> str:
+    """Format a compact multi-timeframe summary message for Telegram."""
+    avg_score = round(sum(s.weighted_score for s in summaries) / len(summaries), 1) if summaries else 0.0
+    lines = [
+        f"📊 <b>TỔNG HỢP THỊ TRƯỜNG ({_esc(updated_at_local)} GMT+7)</b>",
+        f"Điểm TB 10 mã: <b>{avg_score:+.1f}</b>",
+    ]
+    if sentiment and sentiment.fear_greed_value is not None:
+        btc_d = f" | BTC.D: {sentiment.btc_dominance_pct:.2f}%" if sentiment.btc_dominance_pct else ""
+        lines.append(f"Fear &amp; Greed: <b>{sentiment.fear_greed_value} ({_esc(sentiment.fear_greed_label)})</b>{btc_d}")
+
+    macro_parts = []
+    for sym in ("DXY", "US10Y", "NASDAQ", "VNINDEX"):
+        snap = (macro_snapshots.get(sym) or {}).get("1H") or (macro_snapshots.get(sym) or {}).get("1D")
+        if snap:
+            chg = f" ({snap.change_pct:+.2f}%)" if snap.change_pct is not None else ""
+            macro_parts.append(f"{sym}: {snap.close:.2f}{chg}")
+    if macro_parts:
+        lines.append("Vĩ mô: " + " | ".join(macro_parts))
+
+    lines.append("")
+    for s in summaries:
+        dec = 0 if s.currency == "VND" else 2
+        chg1d = f"{s.change_1d_pct:+.2f}%" if s.change_1d_pct is not None else "N/A"
+        lines.append(
+            f"{_rating_badge(s.rating_5_tier)} <b>{_esc(s.symbol)}</b>: "
+            f"<code>{_fmt_num(s.current_price, dec)}</code> ({chg1d}) | "
+            f"Điểm <b>{s.weighted_score:+.1f}</b> [{_esc(s.rating_5_tier)}]"
+        )
+    return "\n".join(lines)
+
+
+def format_short_tf_html(short_summaries: list[ShortTimeframeSummary], updated_at_local: str) -> str:
+    """Format short-timeframe (15M-30M-1H) summary for Telegram."""
+    lines = [f"⚡ <b>KHUNG NGẮN 15M-30M-1H ({_esc(updated_at_local)} GMT+7)</b>", ""]
+    for s in short_summaries:
+        dec = 0 if s.currency == "VND" else 2
+        lines.append(
+            f"{_rating_badge(s.short_rating)} <b>{_esc(s.symbol)}</b> <code>{_fmt_num(s.current_price, dec)}</code> | "
+            f"Điểm <b>{s.short_weighted_score:+.1f}</b> (4H: {s.context_4h_score:+.1f}) | "
+            f"RSI 15m/1H: {_fmt_num(s.rsi_15m, 0)}/{_fmt_num(s.rsi_1h, 0)}"
+            if s.context_4h_score is not None
+            else f"{_rating_badge(s.short_rating)} <b>{_esc(s.symbol)}</b> <code>{_fmt_num(s.current_price, dec)}</code> | "
+            f"Điểm <b>{s.short_weighted_score:+.1f}</b>"
+        )
+    return "\n".join(lines)
+
+
+def format_orders_html(orders: list[ActiveOrderStatus], updated_at_local: str) -> str:
+    """Format open/pending orders and Portfolio Heat summary for Telegram."""
+    if not orders:
+        return f"📋 <b>LỆNH ĐANG MỞ &amp; CHỜ KHỚP</b> ({_esc(updated_at_local)})\nHiện không có lệnh đang mở hoặc chờ khớp."
+
+    total_pnl = 0.0
+    total_risk = 0.0
+    open_cnt = 0
+    pending_cnt = 0
+    lines = [f"📋 <b>LỆNH ĐANG MỞ &amp; CHỜ KHỚP ({_esc(updated_at_local)} GMT+7)</b>", ""]
+
+    for o in orders:
+        dec = 0 if o.symbol == "FPT" else 2
+        if o.status == "Đang mở":
+            open_cnt += 1
+            if o.unrealized_pnl_usd is not None:
+                total_pnl += o.unrealized_pnl_usd
+            if o.capital_usd and o.entry > 0:
+                total_risk += o.capital_usd * abs(o.entry - o.sl) / o.entry
+            pnl_s = _fmt_num(o.unrealized_pnl_usd, 2, "$")
+            r_s = f"{o.unrealized_r:+.2f}R" if o.unrealized_r is not None else "N/A"
+            sl_s = f"{o.dist_to_sl_pct:.2f}%" if o.dist_to_sl_pct is not None else "N/A"
+            icon = "⚠️" if ("SL" in o.alert) else ("🎯" if "TP" in o.alert else "📌")
+            lines.append(
+                f"{icon} <b>{_esc(o.symbol)}</b> ({_esc(o.timeframe)}) {_esc(o.direction)}\n"
+                f"   Live: <code>{_fmt_num(o.live_price, dec)}</code> | Entry: {_fmt_num(o.entry, dec)} | SL: {_fmt_num(o.sl, dec)} (cách {sl_s})\n"
+                f"   PnL: <b>{pnl_s} ({r_s})</b> | {_esc(o.alert)}"
+            )
+        else:
+            pending_cnt += 1
+            lines.append(
+                f"⏳ <b>{_esc(o.symbol)}</b> ({_esc(o.timeframe)}) {_esc(o.direction)} [Chờ khớp]\n"
+                f"   Live: <code>{_fmt_num(o.live_price, dec)}</code> | Entry: {_fmt_num(o.entry, dec)} | SL: {_fmt_num(o.sl, dec)}\n"
+                f"   {_esc(o.alert)}"
+            )
+
+    heat_pct = (total_risk / 300.0) * 100.0
+    heat_badge = "🚨 VƯỢT HẠN MỨC" if total_risk > 300.0 else "✅ AN TOÀN"
+    lines.append("")
+    lines.append(
+        f"🔥 <b>Portfolio Heat:</b> ${total_risk:,.2f} / $300 ({heat_pct:.1f}% — {heat_badge})\n"
+        f"💰 <b>Tổng PnL mở:</b> ${total_pnl:+,.2f} | Mở: {open_cnt} | Chờ: {pending_cnt}"
+    )
+    return "\n".join(lines)
+
+
+def format_asset_detail_html(
+    summary: AssetSummary,
+    short_summary: ShortTimeframeSummary | None,
+    snaps: dict[str, TimeframeSnapshot],
+    updated_at_local: str,
+) -> str:
+    """Format detailed single-asset report for `/gia <SYMBOL>`."""
+    dec = 0 if summary.currency == "VND" else 2
+    ref_snap = snaps.get("15M") or snaps.get("1H") or snaps.get("4H")
+    market_state = ref_snap.market_state if ref_snap else "N/A"
+    chg1h = f"{summary.change_1h_pct:+.2f}%" if summary.change_1h_pct is not None else "N/A"
+    chg1d = f"{summary.change_1d_pct:+.2f}%" if summary.change_1d_pct is not None else "N/A"
+
+    lines = [
+        f"{_rating_badge(summary.rating_5_tier)} <b>{_esc(summary.symbol)} — {_esc(summary.name)}</b>",
+        f"Giá Live: <b><code>{_fmt_num(summary.current_price, dec)}</code> {_esc(summary.currency)}</b> | Phiên: <b>{_esc(market_state)}</b>",
+        f"1H: {chg1h} | 1D: {chg1d} | Cập nhật: {_esc(updated_at_local)}",
+        "",
+        f"📈 <b>Hội tụ đa khung:</b> <b>{summary.weighted_score:+.1f} ({_esc(summary.rating_5_tier)})</b>",
+        f"   1M: {_fmt_num(summary.score_1m, 1)} | 1W: {_fmt_num(summary.score_1w, 1)} | 1D: {_fmt_num(summary.score_1d, 1)} | 4H: {_fmt_num(summary.score_4h, 1)} | 1H: {_fmt_num(summary.score_1h, 1)}",
+        f"   RSI 4H/1D: {_fmt_num(summary.rsi_4h, 1)} / {_fmt_num(summary.rsi_1d, 1)} | EMA20(4H): {_fmt_num(summary.ema20_4h, dec)}",
+        f"   Hỗ trợ / Kháng cự: <code>{_fmt_num(summary.support_near, dec)}</code> / <code>{_fmt_num(summary.resistance_near, dec)}</code>",
+        f"   Risk $100 -> SL: {_fmt_num(summary.suggested_sl_pct, 2, suffix='%')} | Vốn: {_fmt_num(summary.suggested_position_usd, 2, '$')} | TP1: {_fmt_num(summary.tp1_price, dec)} | TP2: {_fmt_num(summary.tp2_price, dec)}",
+    ]
+    if short_summary:
+        lines.extend(
+            [
+                "",
+                f"⚡ <b>Khung ngắn (15M/30M/1H):</b> <b>{short_summary.short_weighted_score:+.1f} ({_esc(short_summary.short_rating)})</b>",
+                f"   15M: {_fmt_num(short_summary.score_15m, 1)} | 30M: {_fmt_num(short_summary.score_30m, 1)} | 1H: {_fmt_num(short_summary.score_1h, 1)}",
+                f"   S1/R1 (1H): <code>{_fmt_num(short_summary.s1_1h, dec)}</code> / <code>{_fmt_num(short_summary.r1_1h, dec)}</code> | Tín hiệu: {_esc(short_summary.short_signal)}",
+            ]
+        )
+    lines.append(f"🔔 Cảnh báo: {_esc(summary.alerts)}")
+    return "\n".join(lines)
+
+
+class TelegramNotifier:
+    """Thin HTTP client for sending Telegram Bot API messages."""
+
+    def __init__(
+        self,
+        bot_token: str | None = None,
+        chat_id: str | None = None,
+        timeout: float = 15.0,
+    ) -> None:
+        self.bot_token = (bot_token if bot_token is not None else os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
+        self.chat_id = (chat_id if chat_id is not None else os.getenv("TELEGRAM_CHAT_ID", "")).strip()
+        self.timeout = timeout
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.bot_token and self.chat_id)
+
+    @property
+    def has_token(self) -> bool:
+        return bool(self.bot_token)
+
+    def _call(self, method: str, payload: dict[str, Any] | None = None, timeout: float | None = None) -> dict[str, Any]:
+        if not self.bot_token:
+            raise ValueError("Missing TELEGRAM_BOT_TOKEN")
+        url = TELEGRAM_API_BASE.format(token=self.bot_token, method=method)
+        resp = requests.post(url, json=payload or {}, timeout=timeout or self.timeout)
+        resp.raise_for_status()
+        data = resp.json()
+        if not data.get("ok"):
+            raise RuntimeError(f"Telegram API error on {method}: {data}")
+        return data
+
+    def get_me(self) -> dict[str, Any]:
+        return self._call("getMe")["result"]
+
+    def send_message(
+        self,
+        text: str,
+        chat_id: str | None = None,
+        parse_mode: str = "HTML",
+        disable_notification: bool = False,
+    ) -> dict[str, Any]:
+        target_chat = (chat_id or self.chat_id).strip()
+        if not target_chat:
+            raise ValueError("Missing TELEGRAM_CHAT_ID")
+        # Telegram hard limit is 4096 chars per message.
+        clipped = text if len(text) <= 4000 else text[:3980] + "\n... (đã rút gọn)"
+        return self._call(
+            "sendMessage",
+            {
+                "chat_id": target_chat,
+                "text": clipped,
+                "parse_mode": parse_mode,
+                "disable_web_page_preview": True,
+                "disable_notification": disable_notification,
+            },
+        )
+
+
+class TelegramBotPoller:
+    """Long-polling background listener for 2-way Telegram commands (/tomtat, /gia, /lenh, /khungngan)."""
+
+    def __init__(
+        self,
+        notifier: TelegramNotifier,
+        state_provider: Callable[[], dict[str, Any]],
+        allowed_chat_ids: set[str] | None = None,
+    ) -> None:
+        self.notifier = notifier
+        self.state_provider = state_provider
+        raw_allowed = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").strip()
+        parsed_allowed = {c.strip() for c in raw_allowed.split(",") if c.strip()}
+        if notifier.chat_id:
+            parsed_allowed.add(notifier.chat_id)
+        self.allowed_chat_ids: set[str] = allowed_chat_ids if allowed_chat_ids is not None else parsed_allowed
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._offset = 0
+        self.bot_username: str | None = None
+        self.last_error: str | None = None
+
+    def start(self) -> bool:
+        if not self.notifier.has_token:
+            logger.info("TelegramBotPoller disabled (TELEGRAM_BOT_TOKEN not set).")
+            return False
+        if self._thread and self._thread.is_alive():
+            return True
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._run_loop, name="telegram-poller", daemon=True)
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=3.0)
+
+    def handle_command(self, text: str) -> str:
+        """Pure command router (easy to unit-test without network)."""
+        parts = text.strip().split()
+        if not parts:
+            return ""
+        cmd = parts[0].split("@")[0].lower()
+        arg = parts[1].upper() if len(parts) > 1 else ""
+
+        state = self.state_provider()
+        updated = str(state.get("updated_at_local") or "Đang tải...")
+        summaries: list[AssetSummary] = state.get("summaries") or []
+        short_summaries: list[ShortTimeframeSummary] = state.get("short_summaries") or []
+        orders: list[ActiveOrderStatus] = state.get("active_orders") or []
+        sentiment: MarketSentimentSnapshot | None = state.get("sentiment")
+        macro_snapshots: dict[str, dict[str, TimeframeSnapshot]] = state.get("macro_snapshots") or {}
+        asset_snapshots: dict[str, dict[str, TimeframeSnapshot]] = state.get("asset_snapshots") or {}
+
+        if cmd in {"/start", "/help"}:
+            return (
+                "🤖 <b>Trợ lý Trading Desk 24/7</b>\n\n"
+                "Các lệnh hỗ trợ:\n"
+                "• <code>/tomtat</code> — Bảng điểm hội tụ 10 mã + Vĩ mô\n"
+                "• <code>/gia ANT</code> (hoặc BTC, NVDA, FPT...) — Chi tiết 1 mã\n"
+                "• <code>/khungngan</code> — Tín hiệu khung 15M-30M-1H\n"
+                "• <code>/lenh</code> — Theo dõi lệnh đang mở, PnL &amp; Portfolio Heat\n"
+                "• <code>/id</code> — Xem Chat ID hiện tại"
+            )
+        if cmd in {"/tomtat", "/summary"}:
+            if not summaries:
+                return "⏳ Hệ thống đang thu thập dữ liệu lần đầu, vui lòng thử lại sau vài giây."
+            return format_summary_html(summaries, sentiment, macro_snapshots, updated)
+        if cmd in {"/khungngan", "/short"}:
+            if not short_summaries:
+                return "⏳ Chưa có dữ liệu khung ngắn, vui lòng thử lại sau vài giây."
+            return format_short_tf_html(short_summaries, updated)
+        if cmd in {"/lenh", "/orders"}:
+            return format_orders_html(orders, updated)
+        if cmd in {"/gia", "/price", "/p"}:
+            if not arg:
+                syms = ", ".join(s.symbol for s in summaries) or "BTC, NVDA, ANT"
+                return f"Vui lòng nhập mã cần xem, ví dụ: <code>/gia ANT</code>\nDanh sách: {syms}"
+            match = next((s for s in summaries if s.symbol.upper() == arg), None)
+            if not match:
+                return f"Không tìm thấy mã <b>{_esc(arg)}</b> trong danh sách theo dõi."
+            short_match = next((s for s in short_summaries if s.symbol.upper() == arg), None)
+            return format_asset_detail_html(match, short_match, asset_snapshots.get(match.symbol, {}), updated)
+        return "Lệnh không nhận diện được. Nhắn <code>/help</code> để xem danh sách lệnh."
+
+    def _run_loop(self) -> None:
+        try:
+            me = self.notifier.get_me()
+            self.bot_username = me.get("username")
+            logger.info("TelegramBotPoller connected as @%s", self.bot_username)
+        except Exception as exc:
+            self.last_error = str(exc)
+            logger.warning("TelegramBotPoller getMe failed: %s", exc)
+
+        while not self._stop_event.is_set():
+            try:
+                data = self.notifier._call(
+                    "getUpdates",
+                    {"offset": self._offset, "timeout": 20, "allowed_updates": ["message"]},
+                    timeout=28.0,
+                )
+                self.last_error = None
+                for upd in data.get("result") or []:
+                    self._offset = max(self._offset, int(upd.get("update_id", 0)) + 1)
+                    msg = upd.get("message") or {}
+                    text = str(msg.get("text") or "").strip()
+                    chat_id = str((msg.get("chat") or {}).get("id") or "")
+                    if not text or not chat_id:
+                        continue
+                    if text.lower().startswith("/id"):
+                        self.notifier.send_message(f"Chat ID của bạn là: <code>{_esc(chat_id)}</code>", chat_id=chat_id)
+                        continue
+                    if self.allowed_chat_ids and chat_id not in self.allowed_chat_ids:
+                        logger.info("Ignored Telegram command from unauthorized chat_id=%s", chat_id)
+                        continue
+                    if text.startswith("/"):
+                        reply = self.handle_command(text)
+                        if reply:
+                            self.notifier.send_message(reply, chat_id=chat_id)
+            except Exception as exc:
+                self.last_error = str(exc)
+                logger.debug("Telegram polling error: %s", exc)
+                self._stop_event.wait(5.0)

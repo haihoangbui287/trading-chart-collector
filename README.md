@@ -11,7 +11,7 @@ Hệ thống tự động thu thập dữ liệu nến **OHLCV đa khung (`15M`,
   - Nguồn OHLCV dự phòng nhiều lớp (tối ưu chạy từ server Mỹ của GitHub Actions): `Binance Vision (data-api.binance.vision)` -> `Binance Spot` -> `OKX` -> `Yahoo Finance`.
   - Phái sinh Perpetual: `Funding Rate (8h & Năm)`, `Mark/Index Basis`, `Open Interest`, `Long/Short Ratio`, `Taker Buy/Sell Ratio` (`Binance Futures` -> `OKX Swap`).
   - Tâm lý thị trường: `Crypto Fear & Greed Index` (`Alternative.me`), `BTC Dominance`, `ETH Dominance`, `Total Market Cap` (`CoinGecko`).
-- **Cổ phiếu Mỹ (giao dịch 23/5 gồm Overnight 09:00–16:00 + Pre/Regular/After-hours):** `NVDA`, `GOOGL`, `AVGO`, `MSFT`, `ANT` (`Yahoo Finance v8` kết hợp `Nasdaq 23/5`, tự động tổng hợp khung `4H` từ `1H` và `fulldayPrice` live).
+- **Cổ phiếu Mỹ (giao dịch 23/5 gồm Overnight 09:00–16:00 + Pre/Regular/After-hours):** `NVDA`, `GOOGL`, `AVGO`, `MSFT`, `ANT`, `AMD`, `MU`, `PLTR`, `TSLA`, `META`, `AMZN` (`Yahoo Finance v8` kết hợp `Nasdaq 23/5`, tự động tổng hợp khung `4H` từ `1H` và `fulldayPrice` live).
 - **Cổ phiếu Việt Nam:** `FPT` (HOSE — `DNSE` -> `VNDirect` -> `Yahoo Finance FPT.VN`).
 - **Vĩ mô & Chỉ số tham chiếu:** `DXY`, `US10Y (^TNX)`, `NASDAQ (^IXIC)`, `SP500 (^GSPC)`, `VIX (^VIX)`, `VNINDEX`.
 
@@ -77,7 +77,21 @@ python -m src.main --loop --interval-minutes 60
 
 ---
 
-## 4. Tùy chỉnh thêm/bớt mã giao dịch
+## 4. Web Dashboard Realtime & Telegram Bot (Chạy Local hoặc VPS Miễn phí)
+
+Hệ thống tích hợp sẵn **Web Dashboard Realtime** (Binance WebSocket nhảy giá từng giây cho Crypto + SSE cập nhật 10s cho cổ phiếu Mỹ 23/5 & FPT + biểu đồ nến Canvas + quản lý lệnh SQLite) và **Telegram Bot 2 chiều** (cảnh báo sát SL/TP/Entry tức thời + lệnh `/tomtat`, `/gia ANT`, `/khungngan`, `/lenh`).
+
+```bash
+# Chạy Web Dashboard + Telegram Bot ngay trên máy:
+python -m src.web.server
+# Mở trình duyệt: http://127.0.0.1:8000
+```
+
+Xem hướng dẫn tạo Bot Telegram và triển khai miễn phí 24/7 lên **Oracle Cloud Always Free / Google Cloud Free Tier** tại [`deploy/DEPLOY_VPS.md`](deploy/DEPLOY_VPS.md).
+
+---
+
+## 5. Tùy chỉnh thêm/bớt mã giao dịch
 
 Mở file [`config/assets.json`](config/assets.json) để thêm coin (Crypto), cổ phiếu Mỹ (`us_stock`), hoặc cổ phiếu Việt Nam (`vn_stock`), sau đó push lên GitHub — lần chạy tiếp theo sẽ tự cập nhật mã mới vào bảng.
 

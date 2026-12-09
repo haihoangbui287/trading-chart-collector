@@ -140,6 +140,66 @@
       "matrix_row": 15
     },
     {
+      "symbol": "AMD",
+      "name": "Advanced Micro Devices",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "AMD",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 16
+    },
+    {
+      "symbol": "MU",
+      "name": "Micron Technology",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "MU",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 17
+    },
+    {
+      "symbol": "PLTR",
+      "name": "Palantir Technologies",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "PLTR",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 18
+    },
+    {
+      "symbol": "TSLA",
+      "name": "Tesla Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "TSLA",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 19
+    },
+    {
+      "symbol": "META",
+      "name": "Meta Platforms",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "META",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 20
+    },
+    {
+      "symbol": "AMZN",
+      "name": "Amazon.com Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "AMZN",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 21
+    },
+    {
       "symbol": "FPT",
       "name": "CTCP FPT (HOSE)",
       "category": "vn_stock",

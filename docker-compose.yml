@@ -1,0 +1,13 @@
+services:
+  trading-desk:
+    build: .
+    container_name: trading-desk
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${WEB_PORT:-8000}:8000"
+    volumes:
+      - ./data:/app/data
+      - ./output:/app/output
+      - ./config:/app/config:ro

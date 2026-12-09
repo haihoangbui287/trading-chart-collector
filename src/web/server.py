@@ -1,0 +1,259 @@
+"""FastAPI server for the Realtime Trading Desk Web Dashboard & Telegram Bot."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from src.config import load_config
+from src.sheets.webhook_client import AppsScriptWebhookClient
+from src.telegram.bot import format_orders_html, format_summary_html
+from src.web.state import MarketStateService
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("trading_web")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class OrderCreateRequest(BaseModel):
+    symbol: str = Field(..., min_length=1, max_length=20)
+    timeframe: str = Field(default="4H")
+    direction: str = Field(default="Long")
+    status: str = Field(default="Đang mở")
+    entry: float = Field(..., gt=0)
+    sl: float = Field(..., gt=0)
+    tp1: float | None = None
+    tp2: float | None = None
+    capital_usd: float | None = None
+    note: str = ""
+    order_time: str | None = None
+
+
+class OrderUpdateRequest(BaseModel):
+    symbol: str | None = None
+    timeframe: str | None = None
+    direction: str | None = None
+    status: str | None = None
+    entry: float | None = None
+    sl: float | None = None
+    tp1: float | None = None
+    tp2: float | None = None
+    capital_usd: float | None = None
+    exit_price: float | None = None
+    pnl_usd: float | None = None
+    note: str | None = None
+
+
+class TelegramTestRequest(BaseModel):
+    message: str | None = None
+
+
+def create_app(service: MarketStateService | None = None, enable_background: bool = True) -> FastAPI:
+    """Create configured FastAPI app (accepts injected service for unit tests)."""
+    state_service = service or MarketStateService(config=load_config(), enable_background=enable_background)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        state_service.start()
+        try:
+            yield
+        finally:
+            state_service.stop()
+
+    app = FastAPI(title="Trading Desk Realtime", version="1.0.0", lifespan=lifespan)
+    app.state.market_service = state_service
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index() -> Any:
+        index_path = STATIC_DIR / "index.html"
+        if not index_path.exists():
+            return HTMLResponse("<h1>Trading Desk UI chưa được khởi tạo</h1>", status_code=503)
+        return FileResponse(index_path)
+
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        snap = state_service.get_snapshot_payload()
+        return {
+            "ok": True,
+            "assets_ok": snap["assets_ok"],
+            "assets_total": snap["assets_total"],
+            "updated_at_local": snap["updated_at_local"],
+            "price_updated_at_local": snap["price_updated_at_local"],
+            "telegram_configured": snap["telegram"]["configured"],
+        }
+
+    @app.get("/api/snapshot")
+    async def snapshot() -> dict[str, Any]:
+        return state_service.get_snapshot_payload()
+
+    @app.get("/api/asset/{symbol}")
+    async def asset_detail(symbol: str) -> dict[str, Any]:
+        detail = state_service.get_asset_detail(symbol)
+        if detail is None:
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dữ liệu cho mã {symbol}")
+        return detail
+
+    @app.post("/api/refresh")
+    async def trigger_refresh() -> dict[str, Any]:
+        threading.Thread(target=state_service.run_full_refresh, daemon=True).start()
+        return {"ok": True, "message": "Đã kích hoạt làm mới toàn bộ 10 mã & chỉ số vĩ mô."}
+
+    @app.get("/api/gemini-prompt")
+    async def gemini_prompt() -> dict[str, str]:
+        return {"prompt": state_service.build_gemini_prompt()}
+
+    @app.get("/api/stream")
+    async def sse_stream(request: Request) -> StreamingResponse:
+        async def event_gen():
+            last_ver = -1
+            while True:
+                if await request.is_disconnected():
+                    break
+                payload = state_service.get_snapshot_payload()
+                ver = payload["version"]
+                if ver != last_ver:
+                    last_ver = ver
+                    light = {
+                        "version": ver,
+                        "updated_at_local": payload["updated_at_local"],
+                        "price_updated_at_local": payload["price_updated_at_local"],
+                        "live_prices": payload["live_prices"],
+                        "active_orders": payload["active_orders"],
+                        "portfolio_heat": payload["portfolio_heat"],
+                        "refresh_in_progress": payload["refresh_in_progress"],
+                    }
+                    yield f"event: tick\ndata: {json.dumps(light, ensure_ascii=False)}\n\n"
+                else:
+                    yield ": keepalive\n\n"
+                await asyncio.sleep(2.5)
+
+        return StreamingResponse(
+            event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/orders")
+    async def list_orders() -> dict[str, Any]:
+        snap = state_service.get_snapshot_payload()
+        return {
+            "active_orders": snap["active_orders"],
+            "all_orders": snap["all_orders"],
+            "performance": snap["performance"],
+            "portfolio_heat": snap["portfolio_heat"],
+        }
+
+    @app.post("/api/orders")
+    async def create_order(body: OrderCreateRequest) -> dict[str, Any]:
+        try:
+            created = state_service.orders_store.create_order(body.model_dump())
+            return {"ok": True, "order": created}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.patch("/api/orders/{order_id}")
+    async def update_order(order_id: int, body: OrderUpdateRequest) -> dict[str, Any]:
+        updates = {k: v for k, v in body.model_dump().items() if v is not None}
+        try:
+            updated = state_service.orders_store.update_order(order_id, updates)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not updated:
+            raise HTTPException(status_code=404, detail="Không tìm thấy lệnh.")
+        return {"ok": True, "order": updated}
+
+    @app.delete("/api/orders/{order_id}")
+    async def delete_order(order_id: int) -> dict[str, Any]:
+        deleted = state_service.orders_store.delete_order(order_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Không tìm thấy lệnh.")
+        return {"ok": True}
+
+    @app.post("/api/orders/sync-sheet")
+    async def sync_orders_from_sheet() -> dict[str, Any]:
+        if not os.getenv("APPS_SCRIPT_WEBHOOK_URL", "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Chưa cấu hình APPS_SCRIPT_WEBHOOK_URL và APPS_SCRIPT_SECRET trong file .env.",
+            )
+        try:
+            client = AppsScriptWebhookClient()
+            rows = client.read_journal_rows(state_service.config.journal_sheet_name)
+            count = state_service.orders_store.import_from_sheet_rows(rows)
+            return {"ok": True, "imported": count, "total_sheet_rows": len(rows)}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không đọc được Google Sheet: {exc}")
+
+    @app.post("/api/telegram/test")
+    async def telegram_test(body: TelegramTestRequest | None = None) -> dict[str, Any]:
+        if not state_service.telegram.is_configured:
+            raise HTTPException(
+                status_code=400,
+                detail="Chưa cấu hình TELEGRAM_BOT_TOKEN và TELEGRAM_CHAT_ID trong file .env.",
+            )
+        msg = (body.message if body and body.message else None) or (
+            "✅ <b>Kết nối Telegram Bot Trading Desk thành công!</b>\n"
+            "Hệ thống đã sẵn sàng gửi cảnh báo SL/TP/Entry tức thời và nhận lệnh <code>/tomtat</code>, <code>/gia ANT</code>, <code>/lenh</code>."
+        )
+        try:
+            state_service.telegram.send_message(msg)
+            return {"ok": True, "message": "Đã gửi tin nhắn kiểm tra tới Telegram."}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Lỗi gửi Telegram: {exc}")
+
+    @app.post("/api/telegram/send-summary")
+    async def telegram_send_summary() -> dict[str, Any]:
+        if not state_service.telegram.is_configured:
+            raise HTTPException(
+                status_code=400,
+                detail="Chưa cấu hình TELEGRAM_BOT_TOKEN và TELEGRAM_CHAT_ID trong file .env.",
+            )
+        bot_state = state_service.get_bot_state()
+        try:
+            text = format_summary_html(
+                bot_state["summaries"],
+                bot_state["sentiment"],
+                bot_state["macro_snapshots"],
+                bot_state["updated_at_local"],
+            )
+            state_service.telegram.send_message(text)
+            if bot_state["active_orders"]:
+                state_service.telegram.send_message(
+                    format_orders_html(bot_state["active_orders"], bot_state["updated_at_local"])
+                )
+            return {"ok": True, "message": "Đã gửi báo cáo thị trường & lệnh sang Telegram."}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Lỗi gửi Telegram: {exc}")
+
+    return app
+
+
+def main() -> None:
+    load_config()
+    host = os.getenv("WEB_HOST", "0.0.0.0")
+    port = int(os.getenv("WEB_PORT", "8000"))
+    app = create_app(enable_background=True)
+    uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

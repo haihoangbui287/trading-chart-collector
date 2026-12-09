@@ -1,0 +1,633 @@
+"""Realtime in-memory + cached market state engine with fast 10s price polling and 5m full analysis."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+
+from src.collectors.crypto import fetch_crypto_all, fetch_crypto_derivatives, fetch_market_sentiment
+from src.collectors.equities_macro import fetch_equity_or_macro_all
+from src.collectors.vn_stocks import fetch_vn_all
+from src.config import AppConfig, AssetConfig, ROOT_DIR, load_config
+from src.indicators.scoring import rate_5_tier, summarize_asset, summarize_short_timeframe
+from src.indicators.technical import analyze_series
+from src.models import (
+    ActiveOrderStatus,
+    AssetSummary,
+    CryptoDerivativesSnapshot,
+    MarketSentimentSnapshot,
+    ShortTimeframeSummary,
+    TimeframeSnapshot,
+)
+from src.telegram.bot import (
+    AlertDeduplicator,
+    TelegramBotPoller,
+    TelegramNotifier,
+    format_summary_html,
+)
+from src.utils.http import build_session
+from src.web.orders_store import OrdersStore
+
+logger = logging.getLogger(__name__)
+
+CACHE_PATH = ROOT_DIR / "output" / "web_cache.json"
+
+
+def _snap_to_dict(snap: TimeframeSnapshot, tz_name: str, bars_limit: int = 40) -> dict[str, Any]:
+    """Serialize a TimeframeSnapshot (including compact recent candles for charts)."""
+    d = {k: v for k, v in snap.__dict__.items() if k != "history_df"}
+    candles: list[dict[str, Any]] = []
+    if snap.history_df is not None and not snap.history_df.empty:
+        tail = snap.history_df.tail(bars_limit)
+        for _, row in tail.iterrows():
+            ts = pd.Timestamp(row["open_time"]).tz_convert(tz_name)
+            candles.append(
+                {
+                    "time": ts.strftime("%Y-%m-%d %H:%M"),
+                    "ts": int(pd.Timestamp(row["open_time"]).timestamp()),
+                    "open": round(float(row["open"]), 4),
+                    "high": round(float(row["high"]), 4),
+                    "low": round(float(row["low"]), 4),
+                    "close": round(float(row["close"]), 4),
+                    "volume": round(float(row["volume"]), 2),
+                    "ema20": None if pd.isna(row.get("ema20")) else round(float(row["ema20"]), 4),
+                    "ema50": None if pd.isna(row.get("ema50")) else round(float(row["ema50"]), 4),
+                    "rsi14": None if pd.isna(row.get("rsi14")) else round(float(row["rsi14"]), 2),
+                    "is_closed": bool(row.get("is_closed", True)),
+                }
+            )
+    d["candles"] = candles
+    return d
+
+
+def fetch_fast_live_prices(session: Any, config: AppConfig) -> dict[str, float]:
+    """Fetch fast live spot/23x5 prices for all tracked assets (~1-2 seconds total)."""
+    prices: dict[str, float] = {}
+
+    # 1. Crypto batch via Binance Vision -> OKX fallback
+    crypto_assets = [a for a in config.assets if a.category == "crypto" and a.binance_symbol]
+    if crypto_assets:
+        try:
+            symbols_json = json.dumps([a.binance_symbol for a in crypto_assets])
+            resp = session.get(
+                "https://data-api.binance.vision/api/v3/ticker/price",
+                params={"symbols": symbols_json},
+                timeout=6.0,
+            )
+            if resp.status_code == 200:
+                by_bin = {a.binance_symbol: a.symbol for a in crypto_assets}
+                for item in resp.json():
+                    sym = by_bin.get(item.get("symbol"))
+                    if sym and item.get("price"):
+                        prices[sym] = float(item["price"])
+        except Exception as exc:
+            logger.debug("Fast Binance ticker failed: %s", exc)
+
+        missing_crypto = [a for a in crypto_assets if a.symbol not in prices and a.okx_spot]
+        for a in missing_crypto:
+            try:
+                resp = session.get(
+                    "https://www.okx.com/api/v5/market/ticker",
+                    params={"instId": a.okx_spot},
+                    timeout=5.0,
+                )
+                if resp.status_code == 200:
+                    data = resp.json().get("data") or []
+                    if data and data[0].get("last"):
+                        prices[a.symbol] = float(data[0]["last"])
+            except Exception:
+                pass
+
+    # 2. US 23/5 Stocks via Yahoo Spark (fulldayPrice includes Overnight / Pre / Post)
+    us_assets = [a for a in config.assets if a.category == "us_stock" and a.yahoo_symbol]
+    if us_assets:
+        try:
+            syms_csv = ",".join(a.yahoo_symbol for a in us_assets if a.yahoo_symbol)
+            resp = session.get(
+                "https://query1.finance.yahoo.com/v8/finance/spark",
+                params={"symbols": syms_csv, "range": "1d", "interval": "5m"},
+                timeout=8.0,
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                for a in us_assets:
+                    item = payload.get(a.yahoo_symbol) or {}
+                    fd = item.get("fulldayPrice")
+                    if fd is not None and float(fd) > 0:
+                        prices[a.symbol] = float(fd)
+                        continue
+                    closes = item.get("close") or []
+                    for c in reversed(closes):
+                        if c is not None:
+                            prices[a.symbol] = float(c)
+                            break
+        except Exception as exc:
+            logger.debug("Fast Yahoo spark failed: %s", exc)
+
+    # 3. VN Stocks via DNSE
+    vn_assets = [a for a in config.assets if a.category == "vn_stock" and a.vn_symbol]
+    now_sec = int(time.time())
+    for a in vn_assets:
+        try:
+            resp = session.get(
+                "https://api.dnse.com.vn/chart-api/v2/ohlcs/stock",
+                params={"from": now_sec - 5 * 86400, "to": now_sec, "symbol": a.vn_symbol, "resolution": "1H"},
+                timeout=6.0,
+            )
+            if resp.status_code == 200:
+                d = resp.json()
+                closes = d.get("c") or []
+                if closes:
+                    val = float(closes[-1])
+                    prices[a.symbol] = round(val * 1000.0) if val < 1000 else val
+        except Exception as exc:
+            logger.debug("Fast DNSE quote failed for %s: %s", a.symbol, exc)
+
+    return prices
+
+
+class MarketStateService:
+    """Coordinates background data collection, fast live prices, SQLite orders, and Telegram bot."""
+
+    def __init__(
+        self,
+        config: AppConfig | None = None,
+        orders_store: OrdersStore | None = None,
+        enable_background: bool = True,
+    ) -> None:
+        self.config = config or load_config()
+        self.orders_store = orders_store or OrdersStore(timezone_name=self.config.timezone)
+        self.enable_background = enable_background
+        self.fast_interval_sec = max(5, int(os.getenv("FAST_PRICE_INTERVAL_SEC", "10")))
+        self.analysis_interval_sec = max(60, int(os.getenv("ANALYSIS_INTERVAL_SEC", "300")))
+
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._analysis_thread: threading.Thread | None = None
+        self._price_thread: threading.Thread | None = None
+        self._refresh_in_progress = False
+        self._version = 0
+
+        self.updated_at_local: str = ""
+        self.price_updated_at_local: str = ""
+        self.live_prices: dict[str, float] = {}
+        self.asset_snapshots: dict[str, dict[str, TimeframeSnapshot]] = {}
+        self.macro_snapshots: dict[str, dict[str, TimeframeSnapshot]] = {}
+        self.serialized_assets: dict[str, dict[str, dict[str, Any]]] = {}
+        self.serialized_macros: dict[str, dict[str, dict[str, Any]]] = {}
+        self.summaries: list[AssetSummary] = []
+        self.short_summaries: list[ShortTimeframeSummary] = []
+        self.derivatives: list[CryptoDerivativesSnapshot] = []
+        self.sentiment: MarketSentimentSnapshot | None = None
+        self.errors: list[str] = []
+
+        cooldown_min = float(os.getenv("TELEGRAM_ALERT_COOLDOWN_MIN", "30"))
+        self.telegram = TelegramNotifier()
+        self.dedup = AlertDeduplicator(cooldown_seconds=cooldown_min * 60.0)
+        self.bot_poller = TelegramBotPoller(
+            notifier=self.telegram,
+            state_provider=self.get_bot_state,
+        )
+        self.last_telegram_alerts: list[dict[str, str]] = []
+
+        self._load_disk_cache()
+
+    def _now_local_str(self) -> str:
+        return datetime.now(ZoneInfo(self.config.timezone)).strftime("%Y-%m-%d %H:%M:%S")
+
+    def _load_disk_cache(self) -> None:
+        if not CACHE_PATH.exists():
+            return
+        try:
+            raw = json.loads(CACHE_PATH.read_text(encoding="utf-8"))
+            self.updated_at_local = raw.get("updated_at_local", "")
+            self.price_updated_at_local = raw.get("price_updated_at_local", self.updated_at_local)
+            self.live_prices = {k: float(v) for k, v in (raw.get("live_prices") or {}).items()}
+            self.summaries = [AssetSummary(**s) for s in (raw.get("summaries") or [])]
+            self.short_summaries = [ShortTimeframeSummary(**s) for s in (raw.get("short_summaries") or [])]
+            self.derivatives = [CryptoDerivativesSnapshot(**d) for d in (raw.get("derivatives") or [])]
+            if raw.get("sentiment"):
+                self.sentiment = MarketSentimentSnapshot(**raw["sentiment"])
+            self.serialized_assets = raw.get("serialized_assets") or {}
+            self.serialized_macros = raw.get("serialized_macros") or {}
+            self.errors = list(raw.get("errors") or [])
+            logger.info("Loaded warm web cache from %s (%d assets)", CACHE_PATH, len(self.summaries))
+        except Exception as exc:
+            logger.debug("Could not load web cache: %s", exc)
+
+    def _save_disk_cache(self) -> None:
+        try:
+            CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                "updated_at_local": self.updated_at_local,
+                "price_updated_at_local": self.price_updated_at_local,
+                "live_prices": self.live_prices,
+                "summaries": [asdict(s) for s in self.summaries],
+                "short_summaries": [asdict(s) for s in self.short_summaries],
+                "derivatives": [asdict(d) for d in self.derivatives],
+                "sentiment": asdict(self.sentiment) if self.sentiment else None,
+                "serialized_assets": self.serialized_assets,
+                "serialized_macros": self.serialized_macros,
+                "errors": self.errors,
+            }
+            CACHE_PATH.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except Exception as exc:
+            logger.debug("Could not write web cache: %s", exc)
+
+    def start(self) -> None:
+        if not self.enable_background:
+            return
+        self._stop_event.clear()
+        self._analysis_thread = threading.Thread(target=self._analysis_loop, name="analysis-loop", daemon=True)
+        self._price_thread = threading.Thread(target=self._price_loop, name="fast-price-loop", daemon=True)
+        self._analysis_thread.start()
+        self._price_thread.start()
+        self.bot_poller.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self.bot_poller.stop()
+
+    def _collect_asset_series(self, session: Any, asset: AssetConfig) -> dict[str, Any]:
+        if asset.category == "crypto":
+            return fetch_crypto_all(session, asset)
+        if asset.category in {"us_stock", "macro_yahoo"}:
+            return fetch_equity_or_macro_all(session, asset)
+        if asset.category in {"vn_stock", "vn_index"}:
+            return fetch_vn_all(session, asset)
+        raise ValueError(f"Unsupported category: {asset.category}")
+
+    def run_full_refresh(self) -> dict[str, Any]:
+        """Collect all 10 assets, 6 macros, derivatives, sentiment, and update state."""
+        with self._lock:
+            if self._refresh_in_progress:
+                return {"started": False, "reason": "Đang làm mới dữ liệu"}
+            self._refresh_in_progress = True
+
+        try:
+            updated_at = self._now_local_str()
+            asset_snaps: dict[str, dict[str, TimeframeSnapshot]] = {}
+            macro_snaps: dict[str, dict[str, TimeframeSnapshot]] = {}
+            summaries_by_sym: dict[str, AssetSummary] = {}
+            short_by_sym: dict[str, ShortTimeframeSummary] = {}
+            derivs_by_sym: dict[str, CryptoDerivativesSnapshot] = {}
+            errors: list[str] = []
+
+            def _collect_one_asset(asset: AssetConfig) -> tuple[str, dict[str, TimeframeSnapshot] | None, AssetSummary | None, ShortTimeframeSummary | None, CryptoDerivativesSnapshot | None, str | None]:
+                local_sess = build_session()
+                err_msg: str | None = None
+                snaps: dict[str, TimeframeSnapshot] | None = None
+                summ: AssetSummary | None = None
+                short_s: ShortTimeframeSummary | None = None
+                deriv: CryptoDerivativesSnapshot | None = None
+                try:
+                    raw_map = self._collect_asset_series(local_sess, asset)
+                    snaps = {tf: analyze_series(asset, s, tz_name=self.config.timezone) for tf, s in raw_map.items()}
+                    summ = summarize_asset(
+                        asset=asset,
+                        snapshots=snaps,
+                        weights=self.config.timeframe_weights,
+                        fixed_risk_usd=self.config.fixed_risk_usd,
+                    )
+                    short_s = summarize_short_timeframe(
+                        asset=asset,
+                        snapshots=snaps,
+                        short_weights=self.config.short_timeframe_weights,
+                        short_fixed_risk_usd=self.config.short_fixed_risk_usd,
+                    )
+                except Exception as exc:
+                    err_msg = f"{asset.symbol}: {exc}"
+                    logger.warning("Full refresh failed for %s", err_msg)
+
+                if asset.category == "crypto":
+                    try:
+                        deriv = fetch_crypto_derivatives(local_sess, asset)
+                    except Exception as exc:
+                        logger.debug("Derivatives fetch failed for %s: %s", asset.symbol, exc)
+                return asset.symbol, snaps, summ, short_s, deriv, err_msg
+
+            def _collect_one_macro(macro: AssetConfig) -> tuple[str, dict[str, TimeframeSnapshot] | None, str | None]:
+                local_sess = build_session()
+                try:
+                    raw_map = self._collect_asset_series(local_sess, macro)
+                    snaps = {tf: analyze_series(macro, s, tz_name=self.config.timezone) for tf, s in raw_map.items()}
+                    return macro.symbol, snaps, None
+                except Exception as exc:
+                    msg = f"Macro {macro.symbol}: {exc}"
+                    logger.warning("Full refresh failed for %s", msg)
+                    return macro.symbol, None, msg
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                asset_futs = [pool.submit(_collect_one_asset, a) for a in self.config.assets]
+                macro_futs = [pool.submit(_collect_one_macro, m) for m in self.config.macro_assets]
+                sent_fut = pool.submit(fetch_market_sentiment, build_session())
+
+                for fut in as_completed(asset_futs):
+                    sym, snaps, summ, short_s, deriv, err_msg = fut.result()
+                    if snaps is not None:
+                        asset_snaps[sym] = snaps
+                    if summ is not None:
+                        summaries_by_sym[sym] = summ
+                    if short_s is not None:
+                        short_by_sym[sym] = short_s
+                    if deriv is not None:
+                        derivs_by_sym[sym] = deriv
+                    if err_msg:
+                        errors.append(err_msg)
+
+                for fut in as_completed(macro_futs):
+                    sym, snaps, err_msg = fut.result()
+                    if snaps is not None:
+                        macro_snaps[sym] = snaps
+                    if err_msg:
+                        errors.append(err_msg)
+
+                sentiment = sent_fut.result()
+
+            # Preserve deterministic asset order from config/assets.json
+            summaries = [summaries_by_sym[a.symbol] for a in self.config.assets if a.symbol in summaries_by_sym]
+            short_summaries = [short_by_sym[a.symbol] for a in self.config.assets if a.symbol in short_by_sym]
+            derivatives = [derivs_by_sym[a.symbol] for a in self.config.assets if a.symbol in derivs_by_sym]
+            ser_assets = {
+                sym: {tf: _snap_to_dict(snap, self.config.timezone, bars_limit=48) for tf, snap in tf_map.items()}
+                for sym, tf_map in asset_snaps.items()
+            }
+            ser_macros = {
+                sym: {tf: _snap_to_dict(snap, self.config.timezone, bars_limit=24) for tf, snap in tf_map.items()}
+                for sym, tf_map in macro_snaps.items()
+            }
+
+            with self._lock:
+                self.updated_at_local = updated_at
+                self.price_updated_at_local = updated_at
+                self.asset_snapshots = asset_snaps
+                self.macro_snapshots = macro_snaps
+                self.serialized_assets = ser_assets
+                self.serialized_macros = ser_macros
+                self.summaries = summaries
+                self.short_summaries = short_summaries
+                self.derivatives = derivatives
+                self.sentiment = sentiment
+                self.errors = errors
+                for s in summaries:
+                    self.live_prices[s.symbol] = s.current_price
+                self._version += 1
+                self._save_disk_cache()
+
+            self._evaluate_and_dispatch_alerts()
+            logger.info("Web full refresh complete (%d/%d assets, %d errors)", len(summaries), len(self.config.assets), len(errors))
+            return {"started": True, "updated_at": updated_at, "assets_ok": len(summaries), "errors": errors}
+        finally:
+            with self._lock:
+                self._refresh_in_progress = False
+
+    def refresh_fast_prices_once(self) -> dict[str, float]:
+        session = build_session()
+        new_prices = fetch_fast_live_prices(session, self.config)
+        if not new_prices:
+            return {}
+        now_local = self._now_local_str()
+        with self._lock:
+            self.live_prices.update(new_prices)
+            self.price_updated_at_local = now_local
+            for s in self.summaries:
+                if s.symbol in new_prices:
+                    s.current_price = new_prices[s.symbol]
+            for ss in self.short_summaries:
+                if ss.symbol in new_prices:
+                    ss.current_price = new_prices[ss.symbol]
+            self._version += 1
+        self._evaluate_and_dispatch_alerts()
+        return new_prices
+
+    def _evaluate_and_dispatch_alerts(self) -> None:
+        if not self.telegram.is_configured:
+            return
+        with self._lock:
+            prices_copy = dict(self.live_prices)
+        active = self.orders_store.evaluate_active(prices_copy)
+        decisions = self.dedup.evaluate(active)
+        for d in decisions:
+            try:
+                self.telegram.send_message(d.message)
+                with self._lock:
+                    self.last_telegram_alerts.insert(
+                        0,
+                        {"time": self._now_local_str(), "level": d.level, "order_key": d.order_key},
+                    )
+                    self.last_telegram_alerts = self.last_telegram_alerts[:20]
+            except Exception as exc:
+                logger.warning("Failed sending Telegram alert (%s): %s", d.level, exc)
+
+    def _analysis_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.run_full_refresh()
+            except Exception as exc:
+                logger.error("Unhandled error in analysis loop: %s", exc)
+            self._stop_event.wait(self.analysis_interval_sec)
+
+    def _price_loop(self) -> None:
+        # Short initial delay so startup fast price fetch doesn't fight initial boot.
+        self._stop_event.wait(2.0)
+        while not self._stop_event.is_set():
+            try:
+                self.refresh_fast_prices_once()
+            except Exception as exc:
+                logger.debug("Fast price loop error: %s", exc)
+            self._stop_event.wait(self.fast_interval_sec)
+
+    def get_bot_state(self) -> dict[str, Any]:
+        with self._lock:
+            active_orders = self.orders_store.evaluate_active(dict(self.live_prices))
+            return {
+                "updated_at_local": self.price_updated_at_local or self.updated_at_local,
+                "summaries": list(self.summaries),
+                "short_summaries": list(self.short_summaries),
+                "active_orders": active_orders,
+                "sentiment": self.sentiment,
+                "macro_snapshots": dict(self.macro_snapshots),
+                "asset_snapshots": dict(self.asset_snapshots),
+            }
+
+    def get_snapshot_payload(self) -> dict[str, Any]:
+        with self._lock:
+            prices = dict(self.live_prices)
+            active_orders = self.orders_store.evaluate_active(prices)
+            perf = self.orders_store.summarize_performance()
+            avg_score = round(sum(s.weighted_score for s in self.summaries) / len(self.summaries), 1) if self.summaries else 0.0
+            avg_short = (
+                round(sum(s.short_weighted_score for s in self.short_summaries) / len(self.short_summaries), 1)
+                if self.short_summaries
+                else 0.0
+            )
+
+            total_risk = 0.0
+            total_unreal_pnl = 0.0
+            open_cnt = 0
+            pending_cnt = 0
+            for o in active_orders:
+                if o.status == "Đang mở":
+                    open_cnt += 1
+                    if o.capital_usd and o.entry > 0:
+                        total_risk += o.capital_usd * abs(o.entry - o.sl) / o.entry
+                    if o.unrealized_pnl_usd is not None:
+                        total_unreal_pnl += o.unrealized_pnl_usd
+                elif o.status == "Chờ khớp":
+                    pending_cnt += 1
+
+            # Attach market_state and compact 24-bar 1H sparkline closes per asset
+            market_states: dict[str, str] = {}
+            sparklines: dict[str, list[float]] = {}
+            for sym, tf_map in self.serialized_assets.items():
+                ref = tf_map.get("15M") or tf_map.get("1H") or tf_map.get("4H") or {}
+                market_states[sym] = str(ref.get("market_state") or "")
+                spark_ref = tf_map.get("1H") or tf_map.get("15M") or tf_map.get("4H") or {}
+                candles = spark_ref.get("candles") or []
+                sparklines[sym] = [round(float(c["close"]), 4) for c in candles[-24:] if c.get("close") is not None]
+
+            macros_compact = []
+            for macro in self.config.macro_assets:
+                tf_map = self.serialized_macros.get(macro.symbol) or {}
+                snap = tf_map.get("1H") or tf_map.get("1D") or tf_map.get("15M")
+                if snap:
+                    macros_compact.append(
+                        {
+                            "symbol": macro.symbol,
+                            "name": macro.name,
+                            "currency": macro.currency,
+                            "timeframe": snap.get("timeframe"),
+                            "close": snap.get("close"),
+                            "change_pct": snap.get("change_pct"),
+                            "rsi14": snap.get("rsi14"),
+                            "structure": snap.get("structure"),
+                            "tf_score": snap.get("tf_score"),
+                            "candle_time_local": snap.get("candle_time_local"),
+                            "source": snap.get("source"),
+                        }
+                    )
+
+            return {
+                "version": self._version,
+                "updated_at_local": self.updated_at_local,
+                "price_updated_at_local": self.price_updated_at_local,
+                "refresh_in_progress": self._refresh_in_progress,
+                "assets_total": len(self.config.assets),
+                "assets_ok": len(self.summaries),
+                "avg_score": avg_score,
+                "overall_rating": rate_5_tier(avg_score),
+                "avg_short_score": avg_short,
+                "overall_short_rating": rate_5_tier(avg_short),
+                "fixed_risk_usd": self.config.fixed_risk_usd,
+                "short_fixed_risk_usd": self.config.short_fixed_risk_usd,
+                "live_prices": prices,
+                "market_states": market_states,
+                "sparklines": sparklines,
+                "summaries": [asdict(s) for s in self.summaries],
+                "short_summaries": [asdict(s) for s in self.short_summaries],
+                "derivatives": [asdict(d) for d in self.derivatives],
+                "sentiment": asdict(self.sentiment) if self.sentiment else None,
+                "macros": macros_compact,
+                "active_orders": [asdict(o) for o in active_orders],
+                "all_orders": self.orders_store.list_orders(),
+                "performance": asdict(perf),
+                "portfolio_heat": {
+                    "open_risk_usd": round(total_risk, 2),
+                    "max_risk_usd": 300.0,
+                    "heat_pct": round((total_risk / 300.0) * 100.0, 1),
+                    "unrealized_pnl_usd": round(total_unreal_pnl, 2),
+                    "open_count": open_cnt,
+                    "pending_count": pending_cnt,
+                },
+                "telegram": {
+                    "configured": self.telegram.is_configured,
+                    "has_token": self.telegram.has_token,
+                    "bot_username": self.bot_poller.bot_username,
+                    "last_error": self.bot_poller.last_error,
+                    "recent_alerts": list(self.last_telegram_alerts[:5]),
+                },
+                "errors": list(self.errors),
+            }
+
+    def get_asset_detail(self, symbol: str) -> dict[str, Any] | None:
+        sym = symbol.upper()
+        with self._lock:
+            tf_map = self.serialized_assets.get(sym)
+            summary = next((asdict(s) for s in self.summaries if s.symbol == sym), None)
+            short_s = next((asdict(s) for s in self.short_summaries if s.symbol == sym), None)
+            if not tf_map and not summary:
+                return None
+            return {
+                "symbol": sym,
+                "live_price": self.live_prices.get(sym),
+                "updated_at_local": self.updated_at_local,
+                "summary": summary,
+                "short_summary": short_s,
+                "timeframes": tf_map or {},
+            }
+
+    def build_gemini_prompt(self) -> str:
+        """Build a clean, copy-ready Vietnamese market briefing for Gemini."""
+        snap = self.get_snapshot_payload()
+        lines = [
+            f"Dữ liệu thị trường Realtime lúc {snap['price_updated_at_local'] or snap['updated_at_local']} GMT+7 "
+            f"(Đồ thị đầy đủ: {snap['updated_at_local']} GMT+7):",
+            f"- Điểm TB 10 mã: {snap['avg_score']:+.1f} ({snap['overall_rating']}) | Khung ngắn: {snap['avg_short_score']:+.1f}",
+        ]
+        sent = snap.get("sentiment")
+        if sent and sent.get("fear_greed_value") is not None:
+            lines.append(
+                f"- Fear & Greed: {sent['fear_greed_value']} ({sent['fear_greed_label']}) | BTC.D: {sent.get('btc_dominance_pct', 0):.2f}%"
+            )
+        macro_txt = " | ".join(
+            f"{m['symbol']}: {m['close']:.2f} ({m['change_pct']:+.2f}%)"
+            for m in snap.get("macros", [])
+            if m.get("close") is not None and m.get("change_pct") is not None
+        )
+        if macro_txt:
+            lines.append(f"- Vĩ mô: {macro_txt}")
+
+        lines.append("\n1. MA TRẬN 10 MÃ (Đa khung + Khung ngắn):")
+        short_by_sym = {s["symbol"]: s for s in snap.get("short_summaries", [])}
+        for s in snap.get("summaries", []):
+            sh = short_by_sym.get(s["symbol"], {})
+            state = snap.get("market_states", {}).get(s["symbol"], "")
+            lines.append(
+                f"- {s['symbol']} [{state}]: Giá {s['current_price']:.2f} {s['currency']} | "
+                f"1D {s['change_1d_pct']:+.2f}% | Điểm {s['weighted_score']:+.1f} ({s['rating_5_tier']}) | "
+                f"Ngắn 15p-1H: {sh.get('short_weighted_score', 0):+.1f} | "
+                f"RSI 4H: {s.get('rsi_4h') or 'N/A'} | HT/KC: {s.get('support_near')}/{s.get('resistance_near')} | "
+                f"Trigger 1H: {s.get('trigger_1h')}"
+                if s.get("change_1d_pct") is not None
+                else f"- {s['symbol']} [{state}]: Giá {s['current_price']:.2f} | Điểm {s['weighted_score']:+.1f} ({s['rating_5_tier']})"
+            )
+
+        lines.append("\n2. LỆNH ĐANG MỞ & PORTFOLIO HEAT:")
+        heat = snap["portfolio_heat"]
+        lines.append(
+            f"- Portfolio Heat: ${heat['open_risk_usd']:.2f} / $300 ({heat['heat_pct']:.1f}%) | "
+            f"PnL tạm tính: ${heat['unrealized_pnl_usd']:+.2f} | Mở: {heat['open_count']}, Chờ: {heat['pending_count']}"
+        )
+        for o in snap.get("active_orders", []):
+            lines.append(
+                f"- {o['symbol']} ({o['timeframe']}) {o['direction']} [{o['status']}]: "
+                f"Entry {o['entry']} | SL {o['sl']} | TP1 {o['tp1']} | Live {o['live_price']} | "
+                f"PnL ${o['unrealized_pnl_usd'] or 0:+.2f} ({o['unrealized_r'] or 0:+.2f}R) | {o['alert']}"
+            )
+
+        lines.append(
+            "\nYêu cầu phân tích theo quản trị rủi ro cố định $100 (4H/1D) hoặc $50 (15M-1H): "
+            "Đánh giá lệnh đang mở có cần dời SL/chốt lời hay không, và chỉ ra tối đa 1-2 kèo R:R >= 2.0 (hoặc khuyến nghị đứng ngoài)."
+        )
+        return "\n".join(lines)

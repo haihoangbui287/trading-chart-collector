@@ -1,0 +1,211 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from fastapi.testclient import TestClient
+
+from src.config import load_config
+from src.models import ActiveOrderStatus, AssetSummary, ShortTimeframeSummary
+from src.telegram.bot import AlertDeduplicator, TelegramBotPoller, TelegramNotifier
+from src.web.orders_store import OrdersStore
+from src.web.server import create_app
+from src.web.state import MarketStateService
+
+
+def _sample_order(
+    row_num: int = 1,
+    symbol: str = "BNB",
+    status: str = "Đang mở",
+    live: float = 450.0,
+    dist_sl: float = 0.65,
+    dist_tp1: float = 2.7,
+    alert: str = "Cảnh báo: Chỉ cách SL 0.65%",
+) -> ActiveOrderStatus:
+    return ActiveOrderStatus(
+        row_num=row_num,
+        order_time="2026-12-09 09:34",
+        symbol=symbol,
+        timeframe="1H",
+        direction="Short / Limit EMA20",
+        status=status,
+        entry=446.8,
+        sl=452.9,
+        tp1=437.65,
+        tp2=431.6,
+        capital_usd=3676.0,
+        live_price=live,
+        unrealized_pnl_usd=-26.3,
+        unrealized_r=-0.52,
+        dist_to_entry_pct=0.72,
+        dist_to_sl_pct=dist_sl,
+        dist_to_tp1_pct=dist_tp1,
+        dist_to_tp2_pct=4.1,
+        alert=alert,
+    )
+
+
+class TestTelegramAndWeb(unittest.TestCase):
+    def test_alert_deduplicator_cooldown_and_escalation(self) -> None:
+        dedup = AlertDeduplicator(cooldown_seconds=1800.0)
+        near_sl = _sample_order(dist_sl=0.65)
+
+        first = dedup.evaluate([near_sl], now_ts=1000.0)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0].level, "NEAR_SL")
+
+        # Within cooldown with same level -> suppressed
+        second = dedup.evaluate([near_sl], now_ts=1200.0)
+        self.assertEqual(len(second), 0)
+
+        # Escalation to HIT_SL fires immediately
+        hit_sl = _sample_order(live=453.5, dist_sl=-0.13, alert="CẢNH BÁO: Giá đã chạm/vượt SL!")
+        third = dedup.evaluate([hit_sl], now_ts=1250.0)
+        self.assertEqual(len(third), 1)
+        self.assertEqual(third[0].level, "HIT_SL")
+
+        # After cooldown elapses -> fires again
+        fourth = dedup.evaluate([hit_sl], now_ts=3100.0)
+        self.assertEqual(len(fourth), 1)
+
+    def test_telegram_bot_command_router(self) -> None:
+        summary_ant = AssetSummary(
+            symbol="ANT",
+            name="Anthropic, PBC",
+            category="us_stock",
+            currency="USD",
+            current_price=115.0,
+            change_1h_pct=0.5,
+            change_1d_pct=-1.0,
+            score_1m=0.0,
+            score_1w=0.0,
+            score_1d=1.3,
+            score_4h=2.2,
+            score_1h=1.6,
+            weighted_score=0.8,
+            rating_5_tier="NEUTRAL / HOLD",
+            trigger_1h="Sideway",
+            rsi_4h=55.3,
+            rsi_1d=None,
+            ema20_4h=114.0,
+            ema50_4h=None,
+            atr_4h_pct=4.2,
+            support_near=112.0,
+            resistance_near=120.0,
+            suggested_sl_pct=6.3,
+            suggested_position_usd=1587.0,
+            tp1_price=125.8,
+            tp2_price=133.1,
+            alerts="Ổn định",
+            source_summary="Yahoo Finance + Nasdaq 23/5",
+        )
+        short_ant = ShortTimeframeSummary(
+            symbol="ANT",
+            name="Anthropic, PBC",
+            category="us_stock",
+            currency="USD",
+            current_price=115.0,
+            chg_15m_pct=0.1,
+            chg_30m_pct=0.2,
+            chg_1h_pct=0.5,
+            score_15m=1.0,
+            score_30m=1.2,
+            score_1h=1.6,
+            short_weighted_score=1.3,
+            short_rating="NEUTRAL / HOLD",
+            context_4h_score=2.2,
+            rsi_15m=52.0,
+            rsi_30m=53.0,
+            rsi_1h=54.0,
+            ema20_15m=114.8,
+            ema20_30m=114.5,
+            ema20_1h=114.2,
+            macd_15m_state="Dương",
+            macd_30m_state="Dương",
+            macd_1h_state="Dương",
+            atr_15m_pct=0.8,
+            atr_1h_pct=2.0,
+            s1_1h=113.5,
+            r1_1h=116.8,
+            swing_low_15m=113.8,
+            swing_high_15m=116.2,
+            short_sl_pct=2.0,
+            short_pos_usd=2500.0,
+            short_tp1=118.45,
+            short_tp2=120.75,
+            short_signal="Đồng pha",
+            source_summary="Yahoo Finance + Nasdaq 23/5",
+        )
+        state = {
+            "updated_at_local": "2026-12-09 16:00:00",
+            "summaries": [summary_ant],
+            "short_summaries": [short_ant],
+            "active_orders": [_sample_order()],
+            "sentiment": None,
+            "macro_snapshots": {},
+            "asset_snapshots": {},
+        }
+        poller = TelegramBotPoller(TelegramNotifier(bot_token="", chat_id=""), lambda: state)
+        self.assertIn("ANT", poller.handle_command("/tomtat"))
+        self.assertIn("Anthropic, PBC", poller.handle_command("/gia ant"))
+        self.assertIn("BNB", poller.handle_command("/lenh"))
+        self.assertIn("KHUNG NGẮN", poller.handle_command("/khungngan"))
+
+    def test_orders_store_and_fastapi_crud(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "orders.db"
+            store = OrdersStore(db_path=db_path)
+            svc = MarketStateService(config=load_config(), orders_store=store, enable_background=False)
+            svc.live_prices["BTC"] = 48000.0
+            app = create_app(service=svc, enable_background=False)
+            client = TestClient(app)
+
+            # Health & homepage
+            r_home = client.get("/")
+            self.assertEqual(r_home.status_code, 200)
+            self.assertIn("Bảng điều khiển giao dịch 24/7", r_home.text)
+
+            r_health = client.get("/api/health")
+            self.assertEqual(r_health.status_code, 200)
+            self.assertTrue(r_health.json()["ok"])
+
+            # Create an open Short BTC order
+            r_create = client.post(
+                "/api/orders",
+                json={
+                    "symbol": "BTC",
+                    "timeframe": "4H",
+                    "direction": "Short / Limit EMA20",
+                    "status": "Đang mở",
+                    "entry": 48500.0,
+                    "sl": 50000.0,
+                    "tp1": 46000.0,
+                    "capital_usd": 2000.0,
+                },
+            )
+            self.assertEqual(r_create.status_code, 200)
+            order_id = r_create.json()["order"]["id"]
+
+            r_orders = client.get("/api/orders")
+            self.assertEqual(r_orders.status_code, 200)
+            data = r_orders.json()
+            self.assertEqual(len(data["active_orders"]), 1)
+            self.assertGreater(data["active_orders"][0]["unrealized_pnl_usd"], 0.0)
+            self.assertGreater(data["portfolio_heat"]["open_risk_usd"], 0.0)
+
+            # Close the order -> auto-calculates realized PnL
+            r_patch = client.patch(
+                f"/api/orders/{order_id}",
+                json={"status": "Chốt lời", "exit_price": 46500.0},
+            )
+            self.assertEqual(r_patch.status_code, 200)
+            self.assertGreater(r_patch.json()["order"]["pnl_usd"], 0.0)
+
+            # Delete
+            r_del = client.delete(f"/api/orders/{order_id}")
+            self.assertEqual(r_del.status_code, 200)
+            self.assertEqual(len(store.list_orders()), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
