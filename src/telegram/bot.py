@@ -8,10 +8,12 @@ import os
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 import requests
 
+from src.config import ROOT_DIR
 from src.models import (
     ActiveOrderStatus,
     AssetSummary,
@@ -164,7 +166,7 @@ def format_summary_html(
     avg_score = round(sum(s.weighted_score for s in summaries) / len(summaries), 1) if summaries else 0.0
     lines = [
         f"📊 <b>TỔNG HỢP THỊ TRƯỜNG ({_esc(updated_at_local)} GMT+7)</b>",
-        f"Điểm TB 10 mã: <b>{avg_score:+.1f}</b>",
+        f"Điểm TB {len(summaries)} mã: <b>{avg_score:+.1f}</b>",
     ]
     if sentiment and sentiment.fear_greed_value is not None:
         btc_d = f" | BTC.D: {sentiment.btc_dominance_pct:.2f}%" if sentiment.btc_dominance_pct else ""
@@ -408,8 +410,8 @@ class TelegramBotPoller:
             return (
                 "🤖 <b>Trợ lý Trading Desk 24/7</b>\n\n"
                 "Các lệnh hỗ trợ:\n"
-                "• <code>/tomtat</code> — Bảng điểm hội tụ 10 mã + Vĩ mô\n"
-                "• <code>/gia ANT</code> (hoặc BTC, NVDA, FPT...) — Chi tiết 1 mã\n"
+                f"• <code>/tomtat</code> — Bảng điểm hội tụ {len(summaries) or 16} mã + Vĩ mô\n"
+                "• <code>/gia ANT</code> (hoặc BTC, NVDA, MU, TSLA, FPT...) — Chi tiết 1 mã\n"
                 "• <code>/khungngan</code> — Tín hiệu khung 15M-30M-1H\n"
                 "• <code>/lenh</code> — Theo dõi lệnh đang mở, PnL &amp; Portfolio Heat\n"
                 "• <code>/id</code> — Xem Chat ID hiện tại"
@@ -435,6 +437,24 @@ class TelegramBotPoller:
             return format_asset_detail_html(match, short_match, asset_snapshots.get(match.symbol, {}), updated)
         return "Lệnh không nhận diện được. Nhắn <code>/help</code> để xem danh sách lệnh."
 
+    def _persist_paired_chat_id(self, chat_id: str) -> None:
+        env_path: Path = ROOT_DIR / ".env"
+        if not env_path.exists():
+            return
+        try:
+            lines = env_path.read_text(encoding="utf-8").splitlines()
+            filtered = [
+                ln
+                for ln in lines
+                if not ln.strip().startswith("TELEGRAM_CHAT_ID=")
+                and not ln.strip().startswith("TELEGRAM_ALLOWED_CHAT_IDS=")
+            ]
+            filtered.append(f"TELEGRAM_CHAT_ID={chat_id}")
+            filtered.append(f"TELEGRAM_ALLOWED_CHAT_IDS={chat_id}")
+            env_path.write_text("\n".join(filtered) + "\n", encoding="utf-8")
+        except Exception as exc:
+            logger.debug("Could not persist paired TELEGRAM_CHAT_ID to .env: %s", exc)
+
     def _run_loop(self) -> None:
         try:
             me = self.notifier.get_me()
@@ -456,9 +476,21 @@ class TelegramBotPoller:
                     self._offset = max(self._offset, int(upd.get("update_id", 0)) + 1)
                     msg = upd.get("message") or {}
                     text = str(msg.get("text") or "").strip()
-                    chat_id = str((msg.get("chat") or {}).get("id") or "")
+                    chat_obj = msg.get("chat") or {}
+                    chat_id = str(chat_obj.get("id") or "")
                     if not text or not chat_id:
                         continue
+                    # First-run auto-pairing when TELEGRAM_CHAT_ID is not yet configured
+                    if not self.notifier.chat_id and not self.allowed_chat_ids and chat_obj.get("type") == "private":
+                        self.notifier.chat_id = chat_id
+                        self.allowed_chat_ids.add(chat_id)
+                        self._persist_paired_chat_id(chat_id)
+                        logger.info("Auto-paired Telegram owner chat_id=%s", chat_id)
+                        self.notifier.send_message(
+                            f"✅ <b>Đã ghép nối tự động Chat ID <code>{_esc(chat_id)}</code>!</b>\n"
+                            "Từ giờ hệ thống sẽ tự gửi cảnh báo SL/TP/Entry tức thời về khung chat này.",
+                            chat_id=chat_id,
+                        )
                     if text.lower().startswith("/id"):
                         self.notifier.send_message(f"Chat ID của bạn là: <code>{_esc(chat_id)}</code>", chat_id=chat_id)
                         continue

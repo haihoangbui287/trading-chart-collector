@@ -242,6 +242,27 @@
             <tbody id="journal-tbody"></tbody>
           </table>
         </div>
+
+        <div class="sub-block" style="margin-top: 6px">
+          <h3>Nhật ký tự động khớp lệnh, chốt TP1/TP2 &amp; cắt SL</h3>
+          <div class="table-wrap">
+            <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th>Thời gian</th>
+                  <th>Mã</th>
+                  <th>Loại sự kiện</th>
+                  <th class="num">Giá thực thi</th>
+                  <th class="num">PnL ghi nhận</th>
+                  <th>Chi tiết</th>
+                </tr>
+              </thead>
+              <tbody id="exec-events-tbody">
+                <tr><td colspan="6" class="empty-cell">Chưa có sự kiện khớp/chốt tự động nào.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -268,6 +289,17 @@
         <div class="heat-foot">
           <span id="heat-pct-label">0% hạn mức $300</span>
           <span class="mono" id="heat-counts">Mở: 0 | Chờ: 0</span>
+        </div>
+
+        <div class="auto-switches">
+          <label class="switch-row">
+            <input type="checkbox" id="chk-auto-execute" checked />
+            <span>Tự khớp Entry, chốt TP1 (50%+BE), TP2 &amp; SL</span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="chk-auto-signal" />
+            <span>Bot tự tạo lệnh khi có tín hiệu mạnh</span>
+          </label>
         </div>
       </section>
 

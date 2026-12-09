@@ -385,6 +385,8 @@ class MarketStateService:
                 self._version += 1
                 self._save_disk_cache()
 
+            self._process_auto_trades()
+            self._evaluate_auto_signals()
             self._evaluate_and_dispatch_alerts()
             logger.info("Web full refresh complete (%d/%d assets, %d errors)", len(summaries), len(self.config.assets), len(errors))
             return {"started": True, "updated_at": updated_at, "assets_ok": len(summaries), "errors": errors}
@@ -408,8 +410,127 @@ class MarketStateService:
                 if ss.symbol in new_prices:
                     ss.current_price = new_prices[ss.symbol]
             self._version += 1
+        self._process_auto_trades()
         self._evaluate_and_dispatch_alerts()
         return new_prices
+
+    def _notify_execution_event(self, ev: dict[str, Any]) -> None:
+        if not self.telegram.is_configured:
+            return
+        icon_map = {
+            "AUTO_FILL": "✅ <b>TỰ ĐỘNG KHỚP LỆNH</b>",
+            "AUTO_TP1_50PCT": "🎯 <b>TỰ ĐỘNG CHỐT 50% TP1 + DỜI SL HÒA VỐN</b>",
+            "AUTO_TP2": "🏆 <b>TỰ ĐỘNG CHỐT LỜI TP2</b>",
+            "AUTO_BE_CLOSE": "🛡️ <b>TỰ ĐỘNG ĐÓNG LỆNH TẠI HÒA VỐN (SAU TP1)</b>",
+            "AUTO_SL": "🛑 <b>TỰ ĐỘNG CẮT LỖ (SL)</b>",
+            "AUTO_SIGNAL_OPEN": "🤖 <b>BOT TỰ ĐỘNG MỞ LỆNH MỚI</b>",
+        }
+        title = icon_map.get(ev.get("event_type", ""), "🔔 <b>CẬP NHẬT LỆNH TỰ ĐỘNG</b>")
+        msg = f"{title}\nMã: <b>{ev.get('symbol')}</b> (#{ev.get('order_id')})\n{ev.get('detail')}"
+        try:
+            self.telegram.send_message(msg)
+            with self._lock:
+                self.last_telegram_alerts.insert(
+                    0,
+                    {"time": self._now_local_str(), "level": ev.get("event_type", "AUTO"), "order_key": str(ev.get("symbol"))},
+                )
+                self.last_telegram_alerts = self.last_telegram_alerts[:20]
+        except Exception as exc:
+            logger.warning("Failed sending Telegram execution event: %s", exc)
+
+    def _process_auto_trades(self) -> list[dict[str, Any]]:
+        settings = self.orders_store.get_settings()
+        if not settings.get("auto_execute", True):
+            return []
+        with self._lock:
+            prices_copy = dict(self.live_prices)
+        events = self.orders_store.process_live_executions(prices_copy)
+        if events:
+            with self._lock:
+                self._version += 1
+            for ev in events:
+                logger.info("Auto-execution event: %s", ev)
+                self._notify_execution_event(ev)
+        return events
+
+    def _evaluate_auto_signals(self) -> list[dict[str, Any]]:
+        settings = self.orders_store.get_settings()
+        if not settings.get("auto_signal_bot", False):
+            return []
+        with self._lock:
+            prices_copy = dict(self.live_prices)
+            summaries_copy = list(self.summaries)
+            short_by_sym = {s.symbol: s for s in self.short_summaries}
+
+        active = self.orders_store.evaluate_active(prices_copy)
+        max_pos = int(settings.get("max_open_positions", 3))
+        if len(active) >= max_pos:
+            return []
+
+        open_risk = sum(
+            (o.capital_usd * abs(o.entry - o.sl) / o.entry)
+            for o in active
+            if o.status == "Đang mở" and o.capital_usd and o.entry > 0
+        )
+        active_syms = {o.symbol for o in active}
+        created_events: list[dict[str, Any]] = []
+
+        ranked = sorted(summaries_copy, key=lambda s: abs(s.weighted_score), reverse=True)
+        for s in ranked:
+            if len(active) + len(created_events) >= max_pos:
+                break
+            if s.symbol in active_syms or s.currency != "USD":
+                continue
+            if abs(s.weighted_score) < 5.5 or not s.suggested_sl_pct or not s.suggested_position_usd:
+                continue
+            short_s = short_by_sym.get(s.symbol)
+            if short_s and (s.weighted_score * short_s.short_weighted_score < 0):
+                continue
+            if open_risk + self.config.fixed_risk_usd > 300.0:
+                continue
+
+            price = float(prices_copy.get(s.symbol) or s.current_price)
+            if price <= 0:
+                continue
+            is_long = s.weighted_score > 0
+            sl_ratio = float(s.suggested_sl_pct) / 100.0
+            dec = 2
+            sl_price = round(price * (1.0 - sl_ratio) if is_long else price * (1.0 + sl_ratio), dec)
+            order = self.orders_store.create_order(
+                {
+                    "symbol": s.symbol,
+                    "timeframe": "4H",
+                    "direction": f"{'Long' if is_long else 'Short'} / Auto-Bot ({s.rating_5_tier})",
+                    "status": "Đang mở",
+                    "entry": round(price, dec),
+                    "sl": sl_price,
+                    "tp1": s.tp1_price,
+                    "tp2": s.tp2_price,
+                    "capital_usd": s.suggested_position_usd,
+                    "note": f"[Auto-Bot] Điểm {s.weighted_score:+.1f} | {s.trigger_1h}",
+                    "is_auto": True,
+                }
+            )
+            ev = self.orders_store.record_execution_event(
+                order_id=int(order["id"]),
+                symbol=s.symbol,
+                event_type="AUTO_SIGNAL_OPEN",
+                price=price,
+                pnl_usd=None,
+                detail=(
+                    f"Mở {'Long' if is_long else 'Short'} tại {price:.2f} | "
+                    f"SL {sl_price:.2f} | TP1 {s.tp1_price} | Vốn ${s.suggested_position_usd:,.0f}"
+                ),
+            )
+            created_events.append(ev)
+            active_syms.add(s.symbol)
+            open_risk += self.config.fixed_risk_usd
+            self._notify_execution_event(ev)
+
+        if created_events:
+            with self._lock:
+                self._version += 1
+        return created_events
 
     def _evaluate_and_dispatch_alerts(self) -> None:
         if not self.telegram.is_configured:
@@ -541,6 +662,8 @@ class MarketStateService:
                 "macros": macros_compact,
                 "active_orders": [asdict(o) for o in active_orders],
                 "all_orders": self.orders_store.list_orders(),
+                "execution_events": self.orders_store.list_execution_events(limit=20),
+                "settings": self.orders_store.get_settings(),
                 "performance": asdict(perf),
                 "portfolio_heat": {
                     "open_risk_usd": round(total_risk, 2),

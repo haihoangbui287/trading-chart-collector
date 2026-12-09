@@ -206,6 +206,84 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertEqual(r_del.status_code, 200)
             self.assertEqual(len(store.list_orders()), 0)
 
+    def test_auto_execute_fill_tp1_be_tp2_and_sl_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "orders.db"
+            store = OrdersStore(db_path=db_path)
+
+            # 1. Pending Long NVDA Limit order -> fills at <= 125 -> TP1 (50% + BE) at >= 135 -> TP2 at >= 145
+            o1 = store.create_order(
+                {
+                    "symbol": "NVDA",
+                    "timeframe": "4H",
+                    "direction": "Long / Limit",
+                    "status": "Chờ khớp",
+                    "entry": 125.0,
+                    "sl": 120.0,
+                    "tp1": 135.0,
+                    "tp2": 145.0,
+                    "capital_usd": 2000.0,
+                }
+            )
+            ev_fill = store.process_live_executions({"NVDA": 124.5})
+            self.assertEqual(len(ev_fill), 1)
+            self.assertEqual(ev_fill[0]["event_type"], "AUTO_FILL")
+            self.assertEqual(store.get_order(o1["id"])["status"], "Đang mở")
+
+            # Hit TP1 -> closes 50% ($1000 cap -> +$80), moves SL to BE (125.0)
+            ev_tp1 = store.process_live_executions({"NVDA": 135.0})
+            self.assertEqual(len(ev_tp1), 1)
+            self.assertEqual(ev_tp1[0]["event_type"], "AUTO_TP1_50PCT")
+            mid = store.get_order(o1["id"])
+            self.assertEqual(mid["tp1_hit"], 1)
+            self.assertAlmostEqual(mid["sl"], 125.0, places=2)
+            self.assertAlmostEqual(mid["capital_usd"], 1000.0, places=2)
+            self.assertAlmostEqual(mid["realized_partial_pnl"], 80.0, places=2)
+
+            # Hit TP2 -> closes remaining 50% ($1000 cap -> +$160), total PnL = $240
+            ev_tp2 = store.process_live_executions({"NVDA": 145.0})
+            self.assertEqual(len(ev_tp2), 1)
+            self.assertEqual(ev_tp2[0]["event_type"], "AUTO_TP2")
+            done1 = store.get_order(o1["id"])
+            self.assertEqual(done1["status"], "Chốt lời")
+            self.assertAlmostEqual(done1["pnl_usd"], 240.0, places=2)
+
+            # 2. Short BNB order hits SL -> auto-closes as Cắt lỗ and updates performance
+            o2 = store.create_order(
+                {
+                    "symbol": "BNB",
+                    "timeframe": "1H",
+                    "direction": "Short",
+                    "status": "Đang mở",
+                    "entry": 450.0,
+                    "sl": 460.0,
+                    "tp1": 435.0,
+                    "tp2": 425.0,
+                    "capital_usd": 2250.0,
+                }
+            )
+            ev_sl = store.process_live_executions({"BNB": 460.0})
+            self.assertEqual(len(ev_sl), 1)
+            self.assertEqual(ev_sl[0]["event_type"], "AUTO_SL")
+            done2 = store.get_order(o2["id"])
+            self.assertEqual(done2["status"], "Cắt lỗ")
+            self.assertAlmostEqual(done2["pnl_usd"], -50.0, places=2)
+
+            perf = store.summarize_performance()
+            self.assertEqual(perf.closed_orders, 2)
+            self.assertEqual(perf.wins, 1)
+            self.assertEqual(perf.losses, 1)
+            self.assertAlmostEqual(perf.win_rate_pct, 50.0, places=1)
+            self.assertAlmostEqual(perf.net_pnl_usd, 190.0, places=2)
+
+            # 3. Settings persistence API
+            svc = MarketStateService(config=load_config(), orders_store=store, enable_background=False)
+            app = create_app(service=svc, enable_background=False)
+            client = TestClient(app)
+            r_set = client.patch("/api/settings", json={"auto_signal_bot": True, "auto_execute": True})
+            self.assertEqual(r_set.status_code, 200)
+            self.assertTrue(r_set.json()["settings"]["auto_signal_bot"])
+
 
 if __name__ == "__main__":
     unittest.main()

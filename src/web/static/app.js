@@ -207,6 +207,10 @@ function renderTopHeader() {
     tgBadge.className = "badge badge-bull";
     tgBadge.textContent = tg.bot_username ? `@${tg.bot_username}` : "Đã kết nối";
     $("tg-desc").innerHTML = "Bot đang bật cảnh báo tự động khi lệnh sát SL/TP/Entry và nhận lệnh <code>/tomtat</code>, <code>/gia ANT</code>, <code>/lenh</code>.";
+  } else if (tg.has_token) {
+    tgBadge.className = "badge badge-accent";
+    tgBadge.textContent = tg.bot_username ? `@${tg.bot_username} (Chờ /id)` : "Chờ ghép Chat ID";
+    $("tg-desc").innerHTML = `Bot <b>@${escapeHtml(tg.bot_username || "telegram_bot")}</b> đã online! Mở Telegram nhắn <code>/id</code> cho Bot để tự động ghép nối Chat ID.`;
   } else {
     tgBadge.className = "badge badge-amber";
     tgBadge.textContent = "Chưa cấu hình";
@@ -600,6 +604,44 @@ function renderJournalTab() {
 
   tbody.querySelectorAll("[data-j-edit]").forEach((b) => b.addEventListener("click", () => openEditOrderModal(Number(b.dataset.jEdit))));
   tbody.querySelectorAll("[data-j-del]").forEach((b) => b.addEventListener("click", () => deleteOrder(Number(b.dataset.jDel))));
+
+  // Render auto-execution events log
+  const evBody = $("exec-events-tbody");
+  const events = snap.execution_events || [];
+  if (events.length === 0) {
+    evBody.innerHTML = `<tr><td colspan="6" class="empty-cell">Chưa có sự kiện khớp/chốt tự động nào.</td></tr>`;
+  } else {
+    const labelMap = {
+      AUTO_FILL: ["Khớp Entry", "badge-accent"],
+      AUTO_TP1_50PCT: ["Chốt 50% TP1 + BE", "badge-bull"],
+      AUTO_TP2: ["Chốt lời TP2", "badge-bull"],
+      AUTO_BE_CLOSE: ["Đóng hòa vốn", "badge-amber"],
+      AUTO_SL: ["Cắt lỗ SL", "badge-bear"],
+      AUTO_SIGNAL_OPEN: ["Bot mở lệnh", "badge-accent"],
+    };
+    evBody.innerHTML = events
+      .map((ev) => {
+        const [lbl, cls] = labelMap[ev.event_type] || [ev.event_type, "badge-neutral"];
+        const pnlTxt = ev.pnl_usd !== null && ev.pnl_usd !== undefined ? `${ev.pnl_usd >= 0 ? "+" : "-"}$${fmtNum(Math.abs(ev.pnl_usd), 2)}` : "--";
+        return `
+          <tr>
+            <td class="mono muted">${escapeHtml(ev.event_time)}</td>
+            <td><strong>${escapeHtml(ev.symbol)}</strong> <span class="muted">#${ev.order_id}</span></td>
+            <td><span class="badge ${cls}">${escapeHtml(lbl)}</span></td>
+            <td class="num mono">${fmtPrice(ev.price, ev.symbol)}</td>
+            <td class="num mono ${clsSign(ev.pnl_usd)}">${pnlTxt}</td>
+            <td class="muted">${escapeHtml(ev.detail)}</td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  // Sync Auto-Trade toggle checkboxes
+  if (snap.settings) {
+    $("chk-auto-execute").checked = Boolean(snap.settings.auto_execute);
+    $("chk-auto-signal").checked = Boolean(snap.settings.auto_signal_bot);
+  }
 }
 
 async function selectAsset(symbol) {
@@ -1026,10 +1068,19 @@ function connectSSE() {
         });
       }
       if (state.snapshot) {
+        const prevEventsCount = (state.snapshot.execution_events || []).length;
         state.snapshot.active_orders = data.active_orders || state.snapshot.active_orders;
+        if (data.all_orders) state.snapshot.all_orders = data.all_orders;
+        if (data.performance) state.snapshot.performance = data.performance;
+        if (data.execution_events) state.snapshot.execution_events = data.execution_events;
+        if (data.settings) state.snapshot.settings = data.settings;
         state.snapshot.portfolio_heat = data.portfolio_heat || state.snapshot.portfolio_heat;
         state.snapshot.price_updated_at_local = data.price_updated_at_local;
         renderOrdersAndHeat();
+        if (data.execution_events && data.execution_events.length > prevEventsCount && data.execution_events[0]) {
+          const newest = data.execution_events[0];
+          showToast(`⚡ ${newest.symbol}: ${newest.detail}`);
+        }
       }
       if (data.updated_at_local && data.updated_at_local !== oldUpdated) {
         loadSnapshot();
@@ -1247,6 +1298,26 @@ $("btn-copy-prompt").addEventListener("click", async () => {
 
 $("btn-open-add").addEventListener("click", () => openAddOrderModal(null));
 $("btn-open-add-2").addEventListener("click", () => openAddOrderModal(null));
+
+async function saveAutoSetting(patch) {
+  const res = await fetch("/api/settings", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (res.ok) {
+    showToast("Đã lưu cài đặt tự động giao dịch.");
+    await loadSnapshot();
+  }
+}
+
+$("chk-auto-execute").addEventListener("change", (ev) => {
+  saveAutoSetting({ auto_execute: ev.target.checked });
+});
+
+$("chk-auto-signal").addEventListener("change", (ev) => {
+  saveAutoSetting({ auto_signal_bot: ev.target.checked });
+});
 $("btn-close-modal").addEventListener("click", () => $("order-modal").close());
 $("btn-cancel-modal").addEventListener("click", () => $("order-modal").close());
 $("order-form").addEventListener("submit", saveOrderForm);

@@ -62,11 +62,116 @@ class OrdersStore:
                     exit_price REAL,
                     pnl_usd REAL,
                     note TEXT DEFAULT '',
-                    sheet_row_num INTEGER
+                    sheet_row_num INTEGER,
+                    tp1_hit INTEGER DEFAULT 0,
+                    realized_partial_pnl REAL DEFAULT 0.0,
+                    is_auto INTEGER DEFAULT 0
                 )
                 """
             )
+            existing_cols = {
+                row[1] for row in conn.execute("PRAGMA table_info(orders)").fetchall()
+            }
+            for col_name, col_def in (
+                ("tp1_hit", "INTEGER DEFAULT 0"),
+                ("realized_partial_pnl", "REAL DEFAULT 0.0"),
+                ("is_auto", "INTEGER DEFAULT 0"),
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE orders ADD COLUMN {col_name} {col_def}")
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS execution_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_time TEXT NOT NULL,
+                    order_id INTEGER NOT NULL,
+                    symbol TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    price REAL NOT NULL,
+                    pnl_usd REAL,
+                    detail TEXT NOT NULL
+                )
+                """
+            )
+            defaults = {
+                "auto_execute": "1",
+                "auto_signal_bot": "0",
+                "max_open_positions": "3",
+            }
+            for k, v in defaults.items():
+                conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
             conn.commit()
+
+    def get_settings(self) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            raw = {r["key"]: r["value"] for r in rows}
+        return {
+            "auto_execute": raw.get("auto_execute", "1") == "1",
+            "auto_signal_bot": raw.get("auto_signal_bot", "0") == "1",
+            "max_open_positions": int(raw.get("max_open_positions", "3")),
+        }
+
+    def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            if "auto_execute" in updates:
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('auto_execute', ?)",
+                    ("1" if bool(updates["auto_execute"]) else "0",),
+                )
+            if "auto_signal_bot" in updates:
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('auto_signal_bot', ?)",
+                    ("1" if bool(updates["auto_signal_bot"]) else "0",),
+                )
+            if "max_open_positions" in updates:
+                val = max(1, min(10, int(updates["max_open_positions"])))
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('max_open_positions', ?)",
+                    (str(val),),
+                )
+            conn.commit()
+        return self.get_settings()
+
+    def list_execution_events(self, limit: int = 25) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM execution_events ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def record_execution_event(
+        self,
+        order_id: int,
+        symbol: str,
+        event_type: str,
+        price: float,
+        pnl_usd: float | None,
+        detail: str,
+    ) -> dict[str, Any]:
+        tz = ZoneInfo(self.timezone_name)
+        now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S")
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO execution_events (event_time, order_id, symbol, event_type, price, pnl_usd, detail)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (now_str, order_id, symbol, event_type, float(price), pnl_usd, detail),
+            )
+            conn.commit()
+            ev_id = int(cur.lastrowid)
+            row = conn.execute("SELECT * FROM execution_events WHERE id = ?", (ev_id,)).fetchone()
+            return dict(row) if row else {}
 
     def list_orders(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
@@ -97,6 +202,7 @@ class OrdersStore:
         pnl_usd = float(payload["pnl_usd"]) if payload.get("pnl_usd") not in (None, "") else None
         note = str(payload.get("note") or "").strip()
         sheet_row_num = int(payload["sheet_row_num"]) if payload.get("sheet_row_num") not in (None, "") else None
+        is_auto = 1 if payload.get("is_auto") else 0
 
         if entry <= 0 or sl <= 0:
             raise ValueError("Entry và SL phải lớn hơn 0")
@@ -106,8 +212,8 @@ class OrdersStore:
                 """
                 INSERT INTO orders (
                     order_time, symbol, timeframe, direction, status,
-                    entry, sl, tp1, tp2, capital_usd, exit_price, pnl_usd, note, sheet_row_num
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    entry, sl, tp1, tp2, capital_usd, exit_price, pnl_usd, note, sheet_row_num, is_auto
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     order_time,
@@ -124,6 +230,7 @@ class OrdersStore:
                     pnl_usd,
                     note,
                     sheet_row_num,
+                    is_auto,
                 ),
             )
             conn.commit()
@@ -290,13 +397,15 @@ class OrdersStore:
 
             live = live_prices.get(sym)
             is_short = "short" in direction.lower()
+            tp1_hit = bool(o.get("tp1_hit"))
+            partial_pnl = float(o.get("realized_partial_pnl") or 0.0)
             unreal_pnl: float | None = None
             unreal_r: float | None = None
             dist_entry: float | None = None
             dist_sl: float | None = None
             dist_tp1: float | None = None
             dist_tp2: float | None = None
-            alert = "Theo dõi bình thường"
+            alert = "TP1 đã chốt 50% + SL tại BE" if tp1_hit else "Theo dõi bình thường"
 
             if live is not None and entry > 0:
                 dist_entry = ((live - entry) / entry) * 100.0
@@ -304,7 +413,7 @@ class OrdersStore:
                 if status == "Đang mở":
                     raw_move = (entry - live) if is_short else (live - entry)
                     if capital is not None:
-                        unreal_pnl = capital * (raw_move / entry)
+                        unreal_pnl = partial_pnl + capital * (raw_move / entry)
                     if sl_dist > 0:
                         unreal_r = raw_move / sl_dist
                     dist_sl = ((sl - live) / live * 100.0) if is_short else ((live - sl) / live * 100.0)
@@ -315,11 +424,11 @@ class OrdersStore:
 
                     if dist_sl <= 0:
                         alert = "CẢNH BÁO: Giá đã chạm/vượt SL!"
-                    elif dist_sl <= 1.5:
+                    elif not tp1_hit and dist_sl <= 1.5:
                         alert = f"Cảnh báo: Chỉ cách SL {dist_sl:.2f}%"
                     elif dist_tp2 is not None and dist_tp2 <= 0:
                         alert = "TÍN HIỆU: Đã chạm vùng TP2!"
-                    elif dist_tp1 is not None and dist_tp1 <= 0:
+                    elif not tp1_hit and dist_tp1 is not None and dist_tp1 <= 0:
                         alert = "TÍN HIỆU: Đã chạm vùng TP1 (Chốt 50% + BE)"
                 else:
                     hit = (is_short and live >= entry) or ((not is_short) and live <= entry)
@@ -443,3 +552,121 @@ class OrdersStore:
             by_asset=by_asset_rows,
             recent_closed=list(reversed(closed_trades[-10:])),
         )
+
+    def process_live_executions(self, live_prices: dict[str, float]) -> list[dict[str, Any]]:
+        """Auto-fill pending orders, take 50% + move SL to BE at TP1, and close at TP2/SL."""
+        if not live_prices:
+            return []
+        tz = ZoneInfo(self.timezone_name)
+        now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M")
+        events: list[dict[str, Any]] = []
+
+        orders = self.list_orders()
+        for o in reversed(orders):
+            status = o["status"]
+            if status not in {"Chờ khớp", "Đang mở"}:
+                continue
+            sym = str(o["symbol"]).upper()
+            live = live_prices.get(sym)
+            if live is None or live <= 0:
+                continue
+
+            order_id = int(o["id"])
+            direction = str(o["direction"])
+            is_short = "short" in direction.lower()
+            entry = float(o["entry"])
+            sl = float(o["sl"])
+            tp1 = float(o["tp1"]) if o["tp1"] is not None else None
+            tp2 = float(o["tp2"]) if o["tp2"] is not None else None
+            capital = float(o["capital_usd"]) if o["capital_usd"] is not None else None
+            tp1_hit = bool(o.get("tp1_hit"))
+            partial_pnl = float(o.get("realized_partial_pnl") or 0.0)
+            note = str(o.get("note") or "").strip()
+            dec = 0 if sym == "FPT" else 2
+
+            if status == "Chờ khớp":
+                hit_entry = (is_short and live >= entry) or ((not is_short) and live <= entry)
+                if hit_entry:
+                    tag = f"[Auto-Khớp @ {live:.{dec}f} lúc {now_str}]"
+                    new_note = f"{note} {tag}".strip()
+                    with self._lock, self._connect() as conn:
+                        conn.execute(
+                            "UPDATE orders SET status = 'Đang mở', note = ? WHERE id = ?",
+                            (new_note, order_id),
+                        )
+                        conn.commit()
+                    ev = self.record_execution_event(
+                        order_id=order_id,
+                        symbol=sym,
+                        event_type="AUTO_FILL",
+                        price=live,
+                        pnl_usd=None,
+                        detail=f"Khớp lệnh {direction} tại {live:.{dec}f} (Entry {entry:.{dec}f})",
+                    )
+                    events.append(ev)
+                continue
+
+            # Open order: check SL -> TP2 -> TP1
+            hit_sl = (live >= sl) if is_short else (live <= sl)
+            hit_tp2 = (tp2 is not None) and ((live <= tp2) if is_short else (live >= tp2))
+            hit_tp1 = (tp1 is not None) and (not tp1_hit) and ((live <= tp1) if is_short else (live >= tp1))
+
+            move = (entry - live) if is_short else (live - entry)
+            rem_pnl = (capital * (move / entry)) if (capital is not None and entry > 0) else 0.0
+
+            if hit_sl:
+                total_pnl = round(partial_pnl + rem_pnl, 2)
+                if tp1_hit and total_pnl > 0:
+                    new_status = "Chốt lời"
+                    ev_type = "AUTO_BE_CLOSE"
+                    tag = f"[Auto-BE @ {live:.{dec}f} lúc {now_str}: tổng lãi ${total_pnl:+.2f}]"
+                    detail = f"Chạm SL hòa vốn sau TP1 tại {live:.{dec}f} | Tổng PnL: ${total_pnl:+.2f}"
+                else:
+                    new_status = "Cắt lỗ"
+                    ev_type = "AUTO_SL"
+                    tag = f"[Auto-SL @ {live:.{dec}f} lúc {now_str}: ${total_pnl:+.2f}]"
+                    detail = f"Tự động cắt lỗ tại {live:.{dec}f} (SL {sl:.{dec}f}) | PnL: ${total_pnl:+.2f}"
+
+                new_note = f"{note} {tag}".strip()
+                with self._lock, self._connect() as conn:
+                    conn.execute(
+                        "UPDATE orders SET status = ?, exit_price = ?, pnl_usd = ?, note = ? WHERE id = ?",
+                        (new_status, round(live, dec), total_pnl, new_note, order_id),
+                    )
+                    conn.commit()
+                events.append(self.record_execution_event(order_id, sym, ev_type, live, total_pnl, detail))
+
+            elif hit_tp2:
+                total_pnl = round(partial_pnl + rem_pnl, 2)
+                tag = f"[Auto-TP2 @ {live:.{dec}f} lúc {now_str}: ${total_pnl:+.2f}]"
+                new_note = f"{note} {tag}".strip()
+                detail = f"Tự động chốt lời TP2 tại {live:.{dec}f} (TP2 {tp2:.{dec}f}) | PnL: ${total_pnl:+.2f}"
+                with self._lock, self._connect() as conn:
+                    conn.execute(
+                        "UPDATE orders SET status = 'Chốt lời', exit_price = ?, pnl_usd = ?, note = ? WHERE id = ?",
+                        (round(live, dec), total_pnl, new_note, order_id),
+                    )
+                    conn.commit()
+                events.append(self.record_execution_event(order_id, sym, "AUTO_TP2", live, total_pnl, detail))
+
+            elif hit_tp1:
+                half_cap = (capital * 0.5) if capital is not None else None
+                rem_cap = round(capital - half_cap, 2) if (capital is not None and half_cap is not None) else None
+                banked = round((half_cap * (move / entry)), 2) if (half_cap is not None and entry > 0) else 0.0
+                new_partial = round(partial_pnl + banked, 2)
+                tag = f"[Auto-TP1 50% @ {live:.{dec}f} lúc {now_str}: +${banked:.2f}, dời SL -> BE {entry:.{dec}f}]"
+                new_note = f"{note} {tag}".strip()
+                detail = f"Chốt 50% TP1 tại {live:.{dec}f} (+${banked:.2f}), tự dời SL về hòa vốn {entry:.{dec}f}"
+                with self._lock, self._connect() as conn:
+                    conn.execute(
+                        """
+                        UPDATE orders
+                        SET capital_usd = ?, sl = ?, tp1_hit = 1, realized_partial_pnl = ?, note = ?
+                        WHERE id = ?
+                        """,
+                        (rem_cap, entry, new_partial, new_note, order_id),
+                    )
+                    conn.commit()
+                events.append(self.record_execution_event(order_id, sym, "AUTO_TP1_50PCT", live, banked, detail))
+
+        return events

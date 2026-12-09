@@ -64,6 +64,12 @@ class TelegramTestRequest(BaseModel):
     message: str | None = None
 
 
+class SettingsUpdateRequest(BaseModel):
+    auto_execute: bool | None = None
+    auto_signal_bot: bool | None = None
+    max_open_positions: int | None = Field(default=None, ge=1, le=10)
+
+
 def create_app(service: MarketStateService | None = None, enable_background: bool = True) -> FastAPI:
     """Create configured FastAPI app (accepts injected service for unit tests)."""
     state_service = service or MarketStateService(config=load_config(), enable_background=enable_background)
@@ -138,6 +144,10 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
                         "price_updated_at_local": payload["price_updated_at_local"],
                         "live_prices": payload["live_prices"],
                         "active_orders": payload["active_orders"],
+                        "all_orders": payload["all_orders"],
+                        "performance": payload["performance"],
+                        "execution_events": payload["execution_events"],
+                        "settings": payload["settings"],
                         "portfolio_heat": payload["portfolio_heat"],
                         "refresh_in_progress": payload["refresh_in_progress"],
                     }
@@ -158,9 +168,31 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
         return {
             "active_orders": snap["active_orders"],
             "all_orders": snap["all_orders"],
+            "execution_events": snap["execution_events"],
+            "settings": snap["settings"],
             "performance": snap["performance"],
             "portfolio_heat": snap["portfolio_heat"],
         }
+
+    @app.get("/api/settings")
+    async def get_settings() -> dict[str, Any]:
+        return state_service.orders_store.get_settings()
+
+    @app.patch("/api/settings")
+    async def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
+        updates = {k: v for k, v in body.model_dump().items() if v is not None}
+        updated = state_service.orders_store.update_settings(updates)
+        if updated.get("auto_execute"):
+            state_service._process_auto_trades()
+        if updated.get("auto_signal_bot"):
+            state_service._evaluate_auto_signals()
+        return {"ok": True, "settings": updated}
+
+    @app.post("/api/orders/process-auto")
+    async def trigger_auto_process() -> dict[str, Any]:
+        exec_events = state_service._process_auto_trades()
+        sig_events = state_service._evaluate_auto_signals()
+        return {"ok": True, "executions": exec_events, "signals": sig_events}
 
     @app.post("/api/orders")
     async def create_order(body: OrderCreateRequest) -> dict[str, Any]:
