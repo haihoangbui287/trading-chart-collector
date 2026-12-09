@@ -1,0 +1,15 @@
+.git
+.venv
+.env
+.env.*
+__pycache__/
+*.pyc
+data/
+output/
+logs/
+*.log
+*.db
+tests/
+deploy/
+service_account*.json
+.github/

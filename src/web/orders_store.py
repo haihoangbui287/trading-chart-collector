@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -103,13 +104,13 @@ class OrdersStore:
                 """
             )
             defaults = {
-                "auto_execute": "1",
-                "auto_signal_bot": "0",
-                "auto_short_bot": "0",
-                "auto_trail_pending": "1",
-                "auto_soft_sl": "1",
+                "auto_execute": os.getenv("BOT_AUTO_EXECUTE", "1"),
+                "auto_signal_bot": os.getenv("BOT_AUTO_SIGNAL", "0"),
+                "auto_short_bot": os.getenv("BOT_AUTO_SHORT", "0"),
+                "auto_trail_pending": os.getenv("BOT_AUTO_TRAIL", "1"),
+                "auto_soft_sl": os.getenv("BOT_AUTO_SOFT_SL", "1"),
                 "circuit_breaker_reset_at": "",
-                "max_open_positions": "3",
+                "max_open_positions": os.getenv("BOT_MAX_POSITIONS", "3"),
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))

@@ -299,7 +299,7 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
 def main() -> None:
     load_config()
     host = os.getenv("WEB_HOST", "0.0.0.0")
-    port = int(os.getenv("WEB_PORT", "8000"))
+    port = int(os.getenv("WEB_PORT") or os.getenv("PORT") or "8000")
     app = create_app(enable_background=True)
     uvicorn.run(app, host=host, port=port, log_level="info")
 
