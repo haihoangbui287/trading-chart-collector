@@ -8,7 +8,14 @@ REPO_URL="${REPO_URL:-https://github.com/haihoangbui287/trading-chart-collector.
 BRANCH="${BRANCH:-web-dashboard}"
 SERVICE_NAME="trading-desk"
 
-echo "=== 1. Cài đặt Python3, venv, git ==="
+echo "=== 1. Tạo swap 2GB nếu RAM thấp (E2.1.Micro 1GB) & cài đặt Python3, venv, git ==="
+if [ "$(swapon --show | wc -l)" -eq 0 ] && [ ! -f /swapfile ]; then
+  sudo fallocate -l 2G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048
+  sudo chmod 600 /swapfile
+  sudo mkswap /swapfile
+  sudo swapon /swapfile
+  echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
 sudo apt-get update -y
 sudo apt-get install -y python3 python3-venv python3-pip git
 
