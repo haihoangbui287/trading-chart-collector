@@ -57,6 +57,20 @@ sudo systemctl enable "${SERVICE_NAME}"
 sudo systemctl restart "${SERVICE_NAME}"
 sudo systemctl status "${SERVICE_NAME}" --no-pager
 
+echo "=== 5. Mở cổng TCP 8000 trên firewall nội bộ (Oracle Cloud Ubuntu iptables/ufw) ==="
+if command -v iptables >/dev/null 2>&1; then
+  if ! sudo iptables -C INPUT -m state --state NEW -p tcp --dport 8000 -j ACCEPT 2>/dev/null; then
+    sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 8000 -j ACCEPT 2>/dev/null || \
+      sudo iptables -A INPUT -m state --state NEW -p tcp --dport 8000 -j ACCEPT 2>/dev/null || true
+    if command -v netfilter-persistent >/dev/null 2>&1; then
+      sudo netfilter-persistent save || true
+    fi
+  fi
+fi
+if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q "Status: active"; then
+  sudo ufw allow 8000/tcp || true
+fi
+
 echo ""
 echo "✅ Hoàn tất! Web đang chạy tại cổng 8000 (http://<IP-VPS>:8000)."
 echo "   Xem log trực tiếp: journalctl -u ${SERVICE_NAME} -f"
