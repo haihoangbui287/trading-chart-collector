@@ -1,0 +1,16 @@
+﻿name: Keep Render Trading Desk Awake (10m)
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping Render /api/health
+        run: |
+          curl -fsS --retry 3 --retry-delay 5 --max-time 60 "https://trading-desk-24x7.onrender.com/api/health"
+          echo ""
