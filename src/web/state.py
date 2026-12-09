@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import os
@@ -292,15 +293,18 @@ class MarketStateService:
             updated_at = self._now_local_str()
             asset_snaps: dict[str, dict[str, TimeframeSnapshot]] = {}
             macro_snaps: dict[str, dict[str, TimeframeSnapshot]] = {}
+            ser_assets: dict[str, dict[str, dict[str, Any]]] = {}
+            ser_macros: dict[str, dict[str, dict[str, Any]]] = {}
             summaries_by_sym: dict[str, AssetSummary] = {}
             short_by_sym: dict[str, ShortTimeframeSummary] = {}
             derivs_by_sym: dict[str, CryptoDerivativesSnapshot] = {}
             errors: list[str] = []
 
-            def _collect_one_asset(asset: AssetConfig) -> tuple[str, dict[str, TimeframeSnapshot] | None, AssetSummary | None, ShortTimeframeSummary | None, CryptoDerivativesSnapshot | None, str | None]:
+            def _collect_one_asset(asset: AssetConfig) -> tuple[str, dict[str, TimeframeSnapshot] | None, dict[str, dict[str, Any]] | None, AssetSummary | None, ShortTimeframeSummary | None, CryptoDerivativesSnapshot | None, str | None]:
                 local_sess = build_session()
                 err_msg: str | None = None
                 snaps: dict[str, TimeframeSnapshot] | None = None
+                ser_tf: dict[str, dict[str, Any]] | None = None
                 summ: AssetSummary | None = None
                 short_s: ShortTimeframeSummary | None = None
                 deriv: CryptoDerivativesSnapshot | None = None
@@ -319,6 +323,9 @@ class MarketStateService:
                         short_weights=self.config.short_timeframe_weights,
                         short_fixed_risk_usd=self.config.short_fixed_risk_usd,
                     )
+                    ser_tf = {tf: _snap_to_dict(snap, self.config.timezone, bars_limit=48) for tf, snap in snaps.items()}
+                    for snap in snaps.values():
+                        snap.history_df = None
                 except Exception as exc:
                     err_msg = f"{asset.symbol}: {exc}"
                     logger.warning("Full refresh failed for %s", err_msg)
@@ -328,28 +335,34 @@ class MarketStateService:
                         deriv = fetch_crypto_derivatives(local_sess, asset)
                     except Exception as exc:
                         logger.debug("Derivatives fetch failed for %s: %s", asset.symbol, exc)
-                return asset.symbol, snaps, summ, short_s, deriv, err_msg
+                return asset.symbol, snaps, ser_tf, summ, short_s, deriv, err_msg
 
-            def _collect_one_macro(macro: AssetConfig) -> tuple[str, dict[str, TimeframeSnapshot] | None, str | None]:
+            def _collect_one_macro(macro: AssetConfig) -> tuple[str, dict[str, TimeframeSnapshot] | None, dict[str, dict[str, Any]] | None, str | None]:
                 local_sess = build_session()
                 try:
                     raw_map = self._collect_asset_series(local_sess, macro)
                     snaps = {tf: analyze_series(macro, s, tz_name=self.config.timezone) for tf, s in raw_map.items()}
-                    return macro.symbol, snaps, None
+                    ser_tf = {tf: _snap_to_dict(snap, self.config.timezone, bars_limit=24) for tf, snap in snaps.items()}
+                    for snap in snaps.values():
+                        snap.history_df = None
+                    return macro.symbol, snaps, ser_tf, None
                 except Exception as exc:
                     msg = f"Macro {macro.symbol}: {exc}"
                     logger.warning("Full refresh failed for %s", msg)
-                    return macro.symbol, None, msg
+                    return macro.symbol, None, None, msg
 
-            with ThreadPoolExecutor(max_workers=10) as pool:
+            workers = max(1, int(os.getenv("ANALYSIS_WORKERS", "2" if os.getenv("RENDER") else "6")))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
                 asset_futs = [pool.submit(_collect_one_asset, a) for a in self.config.assets]
                 macro_futs = [pool.submit(_collect_one_macro, m) for m in self.config.macro_assets]
                 sent_fut = pool.submit(fetch_market_sentiment, build_session())
 
                 for fut in as_completed(asset_futs):
-                    sym, snaps, summ, short_s, deriv, err_msg = fut.result()
+                    sym, snaps, ser_tf, summ, short_s, deriv, err_msg = fut.result()
                     if snaps is not None:
                         asset_snaps[sym] = snaps
+                    if ser_tf is not None:
+                        ser_assets[sym] = ser_tf
                     if summ is not None:
                         summaries_by_sym[sym] = summ
                     if short_s is not None:
@@ -360,9 +373,11 @@ class MarketStateService:
                         errors.append(err_msg)
 
                 for fut in as_completed(macro_futs):
-                    sym, snaps, err_msg = fut.result()
+                    sym, snaps, ser_tf, err_msg = fut.result()
                     if snaps is not None:
                         macro_snaps[sym] = snaps
+                    if ser_tf is not None:
+                        ser_macros[sym] = ser_tf
                     if err_msg:
                         errors.append(err_msg)
 
@@ -372,14 +387,6 @@ class MarketStateService:
             summaries = [summaries_by_sym[a.symbol] for a in self.config.assets if a.symbol in summaries_by_sym]
             short_summaries = [short_by_sym[a.symbol] for a in self.config.assets if a.symbol in short_by_sym]
             derivatives = [derivs_by_sym[a.symbol] for a in self.config.assets if a.symbol in derivs_by_sym]
-            ser_assets = {
-                sym: {tf: _snap_to_dict(snap, self.config.timezone, bars_limit=48) for tf, snap in tf_map.items()}
-                for sym, tf_map in asset_snaps.items()
-            }
-            ser_macros = {
-                sym: {tf: _snap_to_dict(snap, self.config.timezone, bars_limit=24) for tf, snap in tf_map.items()}
-                for sym, tf_map in macro_snaps.items()
-            }
 
             with self._lock:
                 self.updated_at_local = updated_at
@@ -402,6 +409,7 @@ class MarketStateService:
             self._evaluate_auto_signals()
             self._evaluate_and_dispatch_alerts()
             logger.info("Web full refresh complete (%d/%d assets, %d errors)", len(summaries), len(self.config.assets), len(errors))
+            gc.collect()
             return {"started": True, "updated_at": updated_at, "assets_ok": len(summaries), "errors": errors}
         finally:
             with self._lock:
@@ -456,17 +464,29 @@ class MarketStateService:
         except Exception as exc:
             logger.warning("Failed sending Telegram execution event: %s", exc)
 
+    def get_health_payload(self) -> dict[str, Any]:
+        """Lock-free, zero-allocation health status so cloud liveness probes never time out."""
+        return {
+            "ok": True,
+            "assets_ok": len(self.summaries),
+            "assets_total": len(self.config.assets),
+            "updated_at_local": self.updated_at_local,
+            "price_updated_at_local": self.price_updated_at_local,
+            "telegram_configured": self.telegram.is_configured,
+            "refresh_in_progress": self._refresh_in_progress,
+        }
+
     def _get_tf_maps_copy(self) -> dict[str, dict[str, Any]]:
         with self._lock:
             out: dict[str, dict[str, Any]] = {}
             for s in self.summaries:
-                if s.symbol in self.asset_snapshots:
-                    out[s.symbol] = self.asset_snapshots[s.symbol]
-                elif s.symbol in self.serialized_assets:
+                if s.symbol in self.serialized_assets:
                     out[s.symbol] = self.serialized_assets[s.symbol]
-            for sym, val in self.asset_snapshots.items():
-                out.setdefault(sym, val)
+                elif s.symbol in self.asset_snapshots:
+                    out[s.symbol] = self.asset_snapshots[s.symbol]
             for sym, val in self.serialized_assets.items():
+                out.setdefault(sym, val)
+            for sym, val in self.asset_snapshots.items():
                 out.setdefault(sym, val)
             return out
 
@@ -851,6 +871,7 @@ class MarketStateService:
                 )
 
     def _analysis_loop(self) -> None:
+        self._stop_event.wait(3.0)
         while not self._stop_event.is_set():
             try:
                 self.run_full_refresh()

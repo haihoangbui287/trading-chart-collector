@@ -100,30 +100,22 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
         return FileResponse(index_path)
 
     @app.get("/api/health")
-    async def health() -> dict[str, Any]:
-        snap = state_service.get_snapshot_payload()
-        return {
-            "ok": True,
-            "assets_ok": snap["assets_ok"],
-            "assets_total": snap["assets_total"],
-            "updated_at_local": snap["updated_at_local"],
-            "price_updated_at_local": snap["price_updated_at_local"],
-            "telegram_configured": snap["telegram"]["configured"],
-        }
+    def health() -> dict[str, Any]:
+        return state_service.get_health_payload()
 
     @app.get("/api/snapshot")
-    async def snapshot() -> dict[str, Any]:
+    def snapshot() -> dict[str, Any]:
         return state_service.get_snapshot_payload()
 
     @app.get("/api/asset/{symbol}")
-    async def asset_detail(symbol: str) -> dict[str, Any]:
+    def asset_detail(symbol: str) -> dict[str, Any]:
         detail = state_service.get_asset_detail(symbol)
         if detail is None:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy dữ liệu cho mã {symbol}")
         return detail
 
     @app.post("/api/refresh")
-    async def trigger_refresh() -> dict[str, Any]:
+    def trigger_refresh() -> dict[str, Any]:
         threading.Thread(target=state_service.run_full_refresh, daemon=True).start()
         return {
             "ok": True,
@@ -131,12 +123,12 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
         }
 
     @app.get("/api/bot/insight")
-    async def bot_insight() -> dict[str, Any]:
+    def bot_insight() -> dict[str, Any]:
         snap = state_service.get_snapshot_payload()
         return {"bot_insight": snap["bot_insight"], "settings": snap["settings"]}
 
     @app.get("/api/gemini-prompt")
-    async def gemini_prompt() -> dict[str, str]:
+    def gemini_prompt() -> dict[str, str]:
         return {"prompt": state_service.build_gemini_prompt()}
 
     @app.get("/api/stream")
@@ -146,7 +138,7 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
             while True:
                 if await request.is_disconnected():
                     break
-                payload = state_service.get_snapshot_payload()
+                payload = await asyncio.to_thread(state_service.get_snapshot_payload)
                 ver = payload["version"]
                 if ver != last_ver:
                     last_ver = ver
@@ -176,7 +168,7 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
         )
 
     @app.get("/api/orders")
-    async def list_orders() -> dict[str, Any]:
+    def list_orders() -> dict[str, Any]:
         snap = state_service.get_snapshot_payload()
         return {
             "active_orders": snap["active_orders"],
@@ -189,11 +181,11 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
         }
 
     @app.get("/api/settings")
-    async def get_settings() -> dict[str, Any]:
+    def get_settings() -> dict[str, Any]:
         return state_service.orders_store.get_settings()
 
     @app.patch("/api/settings")
-    async def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
+    def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
         raw = body.model_dump()
         updates = {k: v for k, v in raw.items() if v is not None and k != "reset_circuit_breaker"}
         if raw.get("reset_circuit_breaker"):
@@ -206,7 +198,7 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
         return {"ok": True, "settings": updated}
 
     @app.post("/api/orders/process-auto")
-    async def trigger_auto_process() -> dict[str, Any]:
+    def trigger_auto_process() -> dict[str, Any]:
         exec_events = state_service._process_auto_trades()
         sig_events = state_service._evaluate_auto_signals()
         return {"ok": True, "executions": exec_events, "signals": sig_events}
