@@ -92,13 +92,14 @@ def _get_tf_candles(snap_or_dict: Any, limit: int = 30) -> list[dict[str, float 
     return rows
 
 
-def _extract_event_date(order: dict[str, Any], default_date: str) -> str:
+def _extract_event_timestamp(order: dict[str, Any], default_date: str) -> str:
     note = str(order.get("note") or "")
-    m = re.search(r"lúc\s+(\d{4}-\d{2}-\d{2})", note)
+    m = re.search(r"lúc\s+(\d{4}-\d{2}-\d{2}(?:\s+\d{2}:\d{2}(?::\d{2})?)?)", note)
     if m:
-        return m.group(1)
+        ts = m.group(1)
+        return ts if len(ts) >= 16 else f"{ts} 00:00"
     ot = str(order.get("order_time") or "")
-    return ot[:10] if len(ot) >= 10 else default_date
+    return ot if len(ot) >= 16 else (f"{ot[:10]} 00:00" if len(ot) >= 10 else f"{default_date} 00:00")
 
 
 def _recent_window_stats(all_orders: list[dict[str, Any]], window: int = 10) -> tuple[int, float, float]:
@@ -124,6 +125,7 @@ def assess_portfolio_context(
     base_4h_risk: float = 100.0,
     base_short_risk: float = 50.0,
     tz_name: str = "Asia/Bangkok",
+    cb_reset_at: str = "",
 ) -> PortfolioGovernance:
     """Evaluate Portfolio Heat, dynamic $100->$50 risk scaling, Circuit Breaker, and correlation locks."""
     today_str = datetime.now(ZoneInfo(tz_name)).strftime("%Y-%m-%d")
@@ -138,14 +140,16 @@ def assess_portfolio_context(
         if o.symbol in CORRELATED_CRYPTO_BASKET and o.status in {"Đang mở", "Chờ khớp"}:
             corr_dirs.add("SHORT" if "short" in o.direction.lower() else "LONG")
 
-    # Consecutive losses on today's local date (newest first)
+    # Consecutive losses on today's local date (respecting optional cb_reset_at cut-off)
     consec_losses_today = 0
     for o in all_orders:
         st = o.get("status")
         if st not in {"Cắt lỗ", "Chốt lời", "Đóng tay"} or o.get("pnl_usd") is None:
             continue
-        ev_date = _extract_event_date(o, today_str)
-        if ev_date != today_str:
+        ev_ts = _extract_event_timestamp(o, today_str)
+        if ev_ts[:10] != today_str:
+            break
+        if cb_reset_at and ev_ts < cb_reset_at[:16]:
             break
         if float(o["pnl_usd"]) < 0:
             consec_losses_today += 1
@@ -596,6 +600,7 @@ def build_bot_insight(
     base_4h_risk: float = 100.0,
     base_short_risk: float = 50.0,
     tz_name: str = "Asia/Bangkok",
+    cb_reset_at: str = "",
 ) -> dict[str, Any]:
     """Compute full live strategy snapshot (Primary Call, Governance, Guards, DCA)."""
     gov = assess_portfolio_context(
@@ -605,6 +610,7 @@ def build_bot_insight(
         base_4h_risk=base_4h_risk,
         base_short_risk=base_short_risk,
         tz_name=tz_name,
+        cb_reset_at=cb_reset_at,
     )
     deriv_map = {d.symbol: d for d in derivatives}
     short_map = {s.symbol: s for s in short_summaries}

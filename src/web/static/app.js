@@ -662,6 +662,7 @@ function renderJournalTab() {
       AUTO_TP2: ["Chốt lời TP2", "badge-bull"],
       AUTO_BE_CLOSE: ["Đóng hòa vốn", "badge-amber"],
       AUTO_SL: ["Cắt lỗ SL", "badge-bear"],
+      AUTO_SOFT_SL: ["Auto Soft SL", "badge-amber"],
       AUTO_SIGNAL_OPEN: ["Bot 4H mở", "badge-accent"],
       AUTO_SIGNAL_SHORT: ["Bot 15p-1H mở", "badge-accent"],
       AUTO_TRAIL_PENDING: ["Dời Limit EMA7", "badge-amber"],
@@ -689,6 +690,7 @@ function renderJournalTab() {
   // Sync Auto-Trade toggle checkboxes
   if (snap.settings) {
     $("chk-auto-execute").checked = Boolean(snap.settings.auto_execute);
+    $("chk-auto-soft-sl").checked = Boolean(snap.settings.auto_soft_sl ?? true);
     $("chk-auto-trail").checked = Boolean(snap.settings.auto_trail_pending ?? true);
     $("chk-auto-signal").checked = Boolean(snap.settings.auto_signal_bot);
     $("chk-auto-short").checked = Boolean(snap.settings.auto_short_bot);
@@ -1365,6 +1367,10 @@ async function saveAutoSetting(patch) {
 
 $("chk-auto-execute").addEventListener("change", (ev) => {
   saveAutoSetting({ auto_execute: ev.target.checked });
+});
+
+$("chk-auto-soft-sl").addEventListener("change", (ev) => {
+  saveAutoSetting({ auto_soft_sl: ev.target.checked });
 });
 
 $("chk-auto-trail").addEventListener("change", (ev) => {

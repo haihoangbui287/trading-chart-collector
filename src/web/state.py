@@ -44,6 +44,7 @@ from src.web.bot_strategy import (
     compute_4h_bot_levels,
     compute_short_tf_levels,
     evaluate_asset_filters,
+    evaluate_open_soft_sl,
     evaluate_pending_trailing,
     pick_4h_entry_plan,
 )
@@ -438,6 +439,7 @@ class MarketStateService:
             "AUTO_SIGNAL_OPEN": "🤖 <b>BOT MỞ LỆNH ĐA KHUNG (4H)</b>",
             "AUTO_SIGNAL_SHORT": "⚡ <b>BOT MỞ LỆNH KHUNG NGẮN (15P-1H)</b>",
             "AUTO_TRAIL_PENDING": "🧲 <b>TỰ ĐỘNG DỜI LỆNH CHỜ (EMA7 4H)</b>",
+            "AUTO_SOFT_SL": "🛡️ <b>TỰ ĐỘNG ĐÓNG LỆNH SOFT SL</b>",
             "SOFT_SL_WARNING": "⚠️ <b>CẢNH BÁO SOFT SL CHỦ ĐỘNG</b>",
             "SPOT_DCA_ALERT": "💎 <b>CẢNH BÁO MUA SPOT DCA BTC</b>",
         }
@@ -475,6 +477,31 @@ class MarketStateService:
         with self._lock:
             prices_copy = dict(self.live_prices)
         events = self.orders_store.process_live_executions(prices_copy)
+
+        if settings.get("auto_soft_sl", True):
+            with self._lock:
+                summ_map = {s.symbol: s for s in self.summaries}
+                short_map = {s.symbol: s for s in self.short_summaries}
+                deriv_map = {d.symbol: d for d in self.derivatives}
+            tf_maps = self._get_tf_maps_copy()
+            active_now = self.orders_store.evaluate_active(prices_copy)
+            flt_map = {
+                o.symbol: evaluate_asset_filters(
+                    o.symbol,
+                    tf_maps.get(o.symbol),
+                    deriv_map.get(o.symbol),
+                    summ_map.get(o.symbol),
+                    short_map.get(o.symbol),
+                )
+                for o in active_now
+                if o.status == "Đang mở"
+            }
+            for w in evaluate_open_soft_sl(active_now, flt_map):
+                live_p = float(prices_copy.get(w["symbol"]) or 0.0)
+                if live_p > 0:
+                    closed_ev = self.orders_store.close_order_soft_sl(w["order_id"], live_p, w["reason"])
+                    if closed_ev:
+                        events.append(closed_ev)
 
         if settings.get("auto_trail_pending", True):
             tf_maps = self._get_tf_maps_copy()
@@ -528,6 +555,7 @@ class MarketStateService:
             base_4h_risk=self.config.fixed_risk_usd,
             base_short_risk=self.config.short_fixed_risk_usd,
             tz_name=self.config.timezone,
+            cb_reset_at=str(settings.get("circuit_breaker_reset_at", "") or ""),
         )
         if gov.circuit_breaker_active:
             logger.info("Bot paused by Circuit Breaker (%d consecutive losses today).", gov.consecutive_losses_today)
@@ -757,6 +785,7 @@ class MarketStateService:
         all_orders = self.orders_store.list_orders()
         active_orders = self.orders_store.evaluate_active(prices)
         perf = self.orders_store.summarize_performance()
+        settings = self.orders_store.get_settings()
         tf_maps = self._get_tf_maps_copy()
         return build_bot_insight(
             summaries=list(self.summaries),
@@ -770,6 +799,7 @@ class MarketStateService:
             base_4h_risk=self.config.fixed_risk_usd,
             base_short_risk=self.config.short_fixed_risk_usd,
             tz_name=self.config.timezone,
+            cb_reset_at=str(settings.get("circuit_breaker_reset_at", "") or ""),
         )
 
     def _evaluate_and_dispatch_alerts(self) -> None:

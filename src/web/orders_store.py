@@ -107,6 +107,8 @@ class OrdersStore:
                 "auto_signal_bot": "0",
                 "auto_short_bot": "0",
                 "auto_trail_pending": "1",
+                "auto_soft_sl": "1",
+                "circuit_breaker_reset_at": "",
                 "max_open_positions": "3",
             }
             for k, v in defaults.items():
@@ -122,17 +124,24 @@ class OrdersStore:
             "auto_signal_bot": raw.get("auto_signal_bot", "0") == "1",
             "auto_short_bot": raw.get("auto_short_bot", "0") == "1",
             "auto_trail_pending": raw.get("auto_trail_pending", "1") == "1",
+            "auto_soft_sl": raw.get("auto_soft_sl", "1") == "1",
+            "circuit_breaker_reset_at": str(raw.get("circuit_breaker_reset_at", "") or ""),
             "max_open_positions": int(raw.get("max_open_positions", "3")),
         }
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
-            for bool_key in ("auto_execute", "auto_signal_bot", "auto_short_bot", "auto_trail_pending"):
+            for bool_key in ("auto_execute", "auto_signal_bot", "auto_short_bot", "auto_trail_pending", "auto_soft_sl"):
                 if bool_key in updates:
                     conn.execute(
                         "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
                         (bool_key, "1" if bool(updates[bool_key]) else "0"),
                     )
+            if "circuit_breaker_reset_at" in updates:
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('circuit_breaker_reset_at', ?)",
+                    (str(updates["circuit_breaker_reset_at"] or ""),),
+                )
             if "max_open_positions" in updates:
                 val = max(1, min(10, int(updates["max_open_positions"])))
                 conn.execute(
@@ -746,3 +755,36 @@ class OrdersStore:
                 events.append(self.record_execution_event(order_id, sym, "AUTO_TP1_50PCT", live, banked, detail))
 
         return events
+
+    def close_order_soft_sl(self, order_id: int, live_price: float, reason: str) -> dict[str, Any] | None:
+        """Auto-close an open order on a Soft SL trigger and record realized PnL & reflection."""
+        o = self.get_order(order_id)
+        if not o or o["status"] != "Đang mở" or live_price <= 0:
+            return None
+        tz = ZoneInfo(self.timezone_name)
+        now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M")
+        sym = str(o["symbol"]).upper()
+        direction = str(o["direction"])
+        is_short = "short" in direction.lower()
+        entry = float(o["entry"])
+        capital = float(o["capital_usd"]) if o["capital_usd"] is not None else None
+        partial_pnl = float(o.get("realized_partial_pnl") or 0.0)
+        dec = 0 if sym == "FPT" else 2
+        move = (entry - live_price) if is_short else (live_price - entry)
+        rem_pnl = (capital * (move / entry)) if (capital is not None and entry > 0) else 0.0
+        total_pnl = round(partial_pnl + rem_pnl, 2)
+        new_status = "Chốt lời" if total_pnl > 0 else "Cắt lỗ"
+        note = str(o.get("note") or "").strip()
+        tag = (
+            f"[Auto-SoftSL @ {live_price:.{dec}f} lúc {now_str}: ${total_pnl:+.2f} | "
+            f"Phản tư: {direction} ({o['timeframe']}) -> {reason[:60]} -> Đóng sớm Soft SL bảo vệ vốn]"
+        )
+        new_note = f"{note} {tag}".strip()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE orders SET status = ?, exit_price = ?, pnl_usd = ?, note = ? WHERE id = ? AND status = 'Đang mở'",
+                (new_status, round(live_price, dec), total_pnl, new_note, order_id),
+            )
+            conn.commit()
+        detail = f"Auto Soft SL tại {live_price:.{dec}f} ({reason}) | PnL: ${total_pnl:+.2f}"
+        return self.record_execution_event(order_id, sym, "AUTO_SOFT_SL", live_price, total_pnl, detail)

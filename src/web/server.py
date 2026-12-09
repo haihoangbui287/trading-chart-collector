@@ -69,6 +69,8 @@ class SettingsUpdateRequest(BaseModel):
     auto_signal_bot: bool | None = None
     auto_short_bot: bool | None = None
     auto_trail_pending: bool | None = None
+    auto_soft_sl: bool | None = None
+    reset_circuit_breaker: bool | None = None
     max_open_positions: int | None = Field(default=None, ge=1, le=10)
 
 
@@ -192,7 +194,10 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
 
     @app.patch("/api/settings")
     async def update_settings(body: SettingsUpdateRequest) -> dict[str, Any]:
-        updates = {k: v for k, v in body.model_dump().items() if v is not None}
+        raw = body.model_dump()
+        updates = {k: v for k, v in raw.items() if v is not None and k != "reset_circuit_breaker"}
+        if raw.get("reset_circuit_breaker"):
+            updates["circuit_breaker_reset_at"] = state_service._now_local_str()
         updated = state_service.orders_store.update_settings(updates)
         if updated.get("auto_execute"):
             state_service._process_auto_trades()

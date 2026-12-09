@@ -363,6 +363,21 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertEqual(gov.effective_4h_risk_usd, 50.0)
             self.assertTrue(gov.circuit_breaker_active)
 
+            # Resetting circuit breaker clears streak while keeping safe $50 downscale
+            gov_reset = assess_portfolio_context(st.summarize_performance(), st.list_orders(), [], cb_reset_at="2099-01-01 00:00:00")
+            self.assertFalse(gov_reset.circuit_breaker_active)
+            self.assertTrue(gov_reset.downscaled_to_50)
+
+            # Auto Soft SL execution updates order, events, and performance
+            o_soft = st.create_order({"symbol": "BTC", "timeframe": "4H", "direction": "Short", "status": "Đang mở", "entry": 47770.0, "sl": 51150.0, "capital_usd": 989.0})
+            ev_soft = st.close_order_soft_sl(o_soft["id"], 49500.0, "Short Squeeze 15M")
+            self.assertIsNotNone(ev_soft)
+            self.assertEqual(ev_soft["event_type"], "AUTO_SOFT_SL")
+            closed_soft = st.get_order(o_soft["id"])
+            self.assertEqual(closed_soft["status"], "Cắt lỗ")
+            self.assertLess(closed_soft["pnl_usd"], 0.0)
+            self.assertIn("Phản tư:", closed_soft["note"])
+
             # Telegram /chienluoc command
             poller = TelegramBotPoller(
                 TelegramNotifier(bot_token="", chat_id=""),
