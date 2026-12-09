@@ -55,7 +55,14 @@
             <button type="button" class="pill-btn" data-cat="crypto">Crypto <span class="pill-cnt" id="cnt-crypto">0</span></button>
             <button type="button" class="pill-btn" data-cat="vn_stock">VN <span class="pill-cnt" id="cnt-vn">0</span></button>
           </div>
-          <input type="search" id="search-input" class="search-input" placeholder="Tìm mã (NVDA, MU...)" aria-label="Tìm mã tài sản" />
+          <div class="search-wrap">
+            <input type="search" id="search-input" class="search-input" list="ticker-datalist" placeholder="Tìm / điền mã (TSM, V, BTC...)" aria-label="Tìm mã tài sản" autocomplete="off" />
+            <button type="button" id="btn-clear-search" class="search-clear" title="Xóa tìm kiếm" hidden>✕</button>
+            <datalist id="ticker-datalist"></datalist>
+          </div>
+          <select id="quick-jump-select" class="sort-select" aria-label="Chọn nhanh mã xem đồ thị">
+            <option value="">Chọn mã nhanh...</option>
+          </select>
           <select id="sort-select" class="sort-select" aria-label="Sắp xếp">
             <option value="default">Thứ tự mặc định</option>
             <option value="score_desc">Điểm cao nhất</option>
@@ -68,10 +75,14 @@
 
       <!-- TAB 1: OVERVIEW (HEATMAP + VISUAL MATRIX + INTERACTIVE CHART STUDIO) -->
       <div class="tab-panel active" id="panel-overview">
-        <!-- Visual Market Heatmap -->
+        <!-- Visual Market Heatmap (Compact Horizontal Scroll Strip) -->
         <section class="heatmap-section" aria-label="Bản đồ nhiệt nhanh các tài sản">
-          <div class="heatmap-grid" id="heatmap-grid">
-            <div class="empty-box" style="grid-column: 1 / -1">Đang tải dữ liệu bản đồ nhiệt cho 16 tài sản...</div>
+          <div class="heatmap-rail-wrap">
+            <button type="button" class="heatmap-scroll-btn" id="btn-heat-left" aria-label="Cuộn trái">‹</button>
+            <div class="heatmap-grid" id="heatmap-grid">
+              <div class="empty-box" style="width: 100%">Đang tải dữ liệu bản đồ nhiệt...</div>
+            </div>
+            <button type="button" class="heatmap-scroll-btn" id="btn-heat-right" aria-label="Cuộn phải">›</button>
           </div>
         </section>
 

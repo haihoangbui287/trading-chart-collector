@@ -160,7 +160,8 @@ function updateConnStatus() {
 }
 
 function getFilteredSummaries(list) {
-  const q = state.searchQuery.trim().toUpperCase();
+  const raw = state.searchQuery.trim().toUpperCase();
+  const q = raw.includes("—") ? raw.split("—")[0].trim() : raw;
   let items = (list || []).filter((item) => {
     if (state.categoryFilter !== "all" && item.category !== state.categoryFilter) return false;
     if (q && !item.symbol.toUpperCase().includes(q) && !String(item.name || "").toUpperCase().includes(q)) return false;
@@ -199,7 +200,7 @@ function renderTopHeader() {
   $("cnt-us").textContent = all.filter((s) => s.category === "us_stock").length;
   $("cnt-crypto").textContent = all.filter((s) => s.category === "crypto").length;
   $("cnt-vn").textContent = all.filter((s) => s.category === "vn_stock").length;
-  // Sync dynamic symbol select options in modal
+  // Sync dynamic symbol select options in modal, datalist, and quick-jump selector
   const symSelect = $("f-symbol");
   if (symSelect && all.length) {
     const currentVal = symSelect.value;
@@ -208,6 +209,22 @@ function renderTopHeader() {
       .join("");
     if (currentVal && all.some((s) => s.symbol === currentVal)) {
       symSelect.value = currentVal;
+    }
+  }
+  const datalist = $("ticker-datalist");
+  if (datalist && all.length) {
+    datalist.innerHTML = all
+      .map((s) => `<option value="${escapeHtml(s.symbol)} — ${escapeHtml(s.name)}"></option>`)
+      .join("");
+  }
+  const quickSel = $("quick-jump-select");
+  if (quickSel && all.length) {
+    quickSel.innerHTML = `<option value="">Chọn mã nhanh (${all.length})...</option>` +
+      all
+        .map((s) => `<option value="${escapeHtml(s.symbol)}">${escapeHtml(s.symbol)} (${s.weighted_score >= 0 ? "+" : ""}${fmtNum(s.weighted_score, 1)})</option>`)
+        .join("");
+    if (state.selectedSymbol && all.some((s) => s.symbol === state.selectedSymbol)) {
+      quickSel.value = state.selectedSymbol;
     }
   }
 
@@ -277,6 +294,10 @@ function renderHeatmap() {
   grid.querySelectorAll("[data-tile-symbol]").forEach((el) => {
     el.addEventListener("click", () => selectAsset(el.dataset.tileSymbol));
   });
+  const activeTile = grid.querySelector(".heat-tile.selected");
+  if (activeTile) {
+    activeTile.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+  }
 }
 
 function renderOverviewTable() {
@@ -700,11 +721,17 @@ function renderJournalTab() {
 async function selectAsset(symbol) {
   state.selectedSymbol = symbol;
   state.hoverCandleIdx = null;
+  const quickSel = $("quick-jump-select");
+  if (quickSel) quickSel.value = symbol;
   document.querySelectorAll("#overview-tbody tr[data-symbol]").forEach((tr) => {
     tr.classList.toggle("selected", tr.dataset.symbol === symbol);
   });
   document.querySelectorAll("#heatmap-grid [data-tile-symbol]").forEach((el) => {
-    el.classList.toggle("selected", el.dataset.tileSymbol === symbol);
+    const match = el.dataset.tileSymbol === symbol;
+    el.classList.toggle("selected", match);
+    if (match) {
+      el.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    }
   });
   try {
     const res = await fetch(`/api/asset/${encodeURIComponent(symbol)}`);
@@ -1280,12 +1307,76 @@ document.querySelectorAll(".pill-btn").forEach((btn) => {
   });
 });
 
-$("search-input").addEventListener("input", (ev) => {
-  state.searchQuery = ev.target.value;
+function handleSearchInput(val) {
+  state.searchQuery = val;
+  const clr = $("btn-clear-search");
+  if (clr) clr.hidden = !val.trim();
   renderHeatmap();
   renderOverviewTable();
   renderShortTable();
+
+  const raw = val.trim().toUpperCase();
+  const sym = raw.includes("—") ? raw.split("—")[0].trim() : raw;
+  const all = (state.snapshot && state.snapshot.summaries) || [];
+  const exact = all.find((s) => s.symbol.toUpperCase() === sym);
+  if (exact && exact.symbol !== state.selectedSymbol) {
+    selectAsset(exact.symbol);
+  }
+}
+
+$("search-input").addEventListener("input", (ev) => {
+  handleSearchInput(ev.target.value);
 });
+
+$("search-input").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    const all = (state.snapshot && state.snapshot.summaries) || [];
+    const matches = getFilteredSummaries(all);
+    if (matches.length > 0) {
+      selectAsset(matches[0].symbol);
+    }
+  }
+});
+
+if ($("btn-clear-search")) {
+  $("btn-clear-search").addEventListener("click", () => {
+    $("search-input").value = "";
+    handleSearchInput("");
+    $("search-input").focus();
+  });
+}
+
+if ($("quick-jump-select")) {
+  $("quick-jump-select").addEventListener("change", (ev) => {
+    if (ev.target.value) {
+      selectAsset(ev.target.value);
+    }
+  });
+}
+
+if ($("btn-heat-left")) {
+  $("btn-heat-left").addEventListener("click", () => {
+    $("heatmap-grid").scrollBy({ left: -340, behavior: "smooth" });
+  });
+}
+
+if ($("btn-heat-right")) {
+  $("btn-heat-right").addEventListener("click", () => {
+    $("heatmap-grid").scrollBy({ left: 340, behavior: "smooth" });
+  });
+}
+
+$("heatmap-grid").addEventListener(
+  "wheel",
+  (ev) => {
+    if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
+      ev.preventDefault();
+      $("heatmap-grid").scrollLeft += ev.deltaY;
+    }
+  },
+  { passive: false }
+);
 
 $("sort-select").addEventListener("change", (ev) => {
   state.sortBy = ev.target.value;
