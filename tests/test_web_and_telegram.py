@@ -6,8 +6,15 @@ from unittest.mock import MagicMock
 from fastapi.testclient import TestClient
 
 from src.config import load_config
-from src.models import ActiveOrderStatus, AssetSummary, ShortTimeframeSummary
+from src.models import ActiveOrderStatus, AssetSummary, CryptoDerivativesSnapshot, ShortTimeframeSummary
 from src.telegram.bot import AlertDeduplicator, TelegramBotPoller, TelegramNotifier
+from src.web.bot_strategy import (
+    assess_portfolio_context,
+    compute_short_tf_levels,
+    evaluate_asset_filters,
+    evaluate_btc_spot_dca,
+    evaluate_pending_trailing,
+)
 from src.web.orders_store import OrdersStore
 from src.web.server import create_app
 from src.web.state import MarketStateService
@@ -280,9 +287,90 @@ class TestTelegramAndWeb(unittest.TestCase):
             svc = MarketStateService(config=load_config(), orders_store=store, enable_background=False)
             app = create_app(service=svc, enable_background=False)
             client = TestClient(app)
-            r_set = client.patch("/api/settings", json={"auto_signal_bot": True, "auto_execute": True})
+            r_set = client.patch(
+                "/api/settings",
+                json={"auto_signal_bot": True, "auto_short_bot": True, "auto_trail_pending": True, "auto_execute": True},
+            )
             self.assertEqual(r_set.status_code, 200)
             self.assertTrue(r_set.json()["settings"]["auto_signal_bot"])
+            self.assertTrue(r_set.json()["settings"]["auto_short_bot"])
+
+    def test_40_assets_and_bot_strategy_skills(self) -> None:
+        cfg = load_config()
+        syms = {a.symbol: a for a in cfg.assets}
+        self.assertEqual(len(syms), 40)
+        for req in ("TSM", "ASML", "AMAT", "MRVL", "ANET", "SNDK", "AAPL", "CRWD", "PANW", "VST", "CEG", "GEV", "XOM", "JPM", "GS", "V", "BRK.B", "LLY", "UNH", "WMT", "COST", "LMT", "HWM", "COIN"):
+            self.assertIn(req, syms)
+        self.assertEqual(syms["BRK.B"].yahoo_symbol, "BRK-B")
+
+        # Mandatory 15p-1H SL >= 1.5x ATR 1H (e.g. ATR 1.8% -> SL >= 2.7%, capital = $50 / 0.027)
+        sl_pct, sl_p, tp1, tp2, cap = compute_short_tf_levels(100.0, True, atr_1h_pct=1.8, swing_15m=98.0, short_risk_usd=50.0)
+        self.assertGreaterEqual(sl_pct, 2.7)
+        self.assertAlmostEqual(cap, round(50.0 / (sl_pct / 100.0), 2), places=1)
+        self.assertLess(sl_p, 100.0)
+        self.assertGreater(tp1, 100.0)
+        self.assertGreater(tp2, tp1)
+
+        # Higher-Low Absorption blocks Short & warns Soft SL Short
+        hl_candles = []
+        lows = [99.0, 99.1, 99.3, 99.5, 99.7, 99.9, 100.1, 100.3, 100.5, 100.8, 101.0, 101.2]
+        for lo in lows:
+            hl_candles.append({"open": lo + 0.5, "high": lo + 1.5, "low": lo, "close": lo + 1.0, "volume": 100.0, "is_closed": True})
+        tf_map = {
+            "1H": {"candles": hl_candles, "close": 101.2, "candle_pattern": "Bull Candle"},
+            "4H": {"vol_ratio": 0.55, "ema7": 100.5, "macd_state": "Dương"},
+            "15M": {"structure": "HH/HL (Cấu trúc Tăng)", "vol_ratio": 1.6, "candle_pattern": "Bull Candle"},
+            "1D": {"rsi14": 22.0, "last_closed_rsi14": 22.0},
+        }
+        short_sum = ShortTimeframeSummary(
+            symbol="BTC", name="Bitcoin", category="crypto", currency="USD", current_price=101.2,
+            chg_15m_pct=0.3, chg_30m_pct=0.5, chg_1h_pct=0.8, score_15m=5.0, score_30m=5.0, score_1h=5.0,
+            short_weighted_score=5.0, short_rating="MILD LONG", context_4h_score=-3.0,
+            rsi_15m=58.0, rsi_30m=56.0, rsi_1h=55.0, ema20_15m=100.5, ema20_30m=100.2, ema20_1h=100.0,
+            macd_15m_state="Dương", macd_30m_state="Dương", macd_1h_state="Dương",
+            atr_15m_pct=0.7, atr_1h_pct=1.4, s1_1h=99.8, r1_1h=103.0, swing_low_15m=99.9, swing_high_15m=102.5,
+            short_sl_pct=2.1, short_pos_usd=2380.0, short_tp1=104.3, short_tp2=106.5, short_signal="Hồi ngắn", source_summary="Test",
+        )
+        deriv = CryptoDerivativesSnapshot("BTC", "OKX", 101.2, 101.3, -0.1, -0.02, -20.0, 1000.0, 1e8, 1.2, 1.25, "")
+        flt = evaluate_asset_filters("BTC", tf_map, deriv, None, short_sum)
+        self.assertTrue(flt.absorption_long)
+        self.assertTrue(flt.block_short)
+        self.assertTrue(flt.soft_sl_short)
+        self.assertTrue(flt.rsi_1d_oversold)
+
+        # BTC Spot DCA trigger at <= $40,500
+        dca = evaluate_btc_spot_dca(39000.0, {"1H": {"candle_pattern": "Bullish Pinbar"}})
+        self.assertTrue(dca["active"])
+        self.assertTrue(dca["confirmed_reversal"])
+
+        # Dynamic Pending Trailing when EMA7 4H shifts >= 1.5%
+        proposals = evaluate_pending_trailing(
+            [{"id": 7, "symbol": "NVDA", "timeframe": "4H", "direction": "Long / Limit EMA7 4H", "status": "Chờ khớp", "entry": 120.0, "sl": 114.0, "capital_usd": 2000.0}],
+            {"NVDA": 127.0},
+            {"NVDA": {"4H": {"ema7": 125.0}}},
+        )
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual(proposals[0]["new_entry"], 125.0)
+
+        # Risk Downscale ($100 -> $50) + Circuit Breaker (2 consecutive SL today)
+        with tempfile.TemporaryDirectory() as tmp:
+            st = OrdersStore(db_path=Path(tmp) / "orders.db")
+            for idx in range(3):
+                oid = st.create_order({"symbol": "ETH", "timeframe": "4H", "direction": "Long", "status": "Đang mở", "entry": 2000.0, "sl": 1900.0, "capital_usd": 2000.0})["id"]
+                st.update_order(oid, {"status": "Cắt lỗ", "exit_price": 1900.0, "pnl_usd": -100.0})
+            gov = assess_portfolio_context(st.summarize_performance(), st.list_orders(), [])
+            self.assertTrue(gov.downscaled_to_50)
+            self.assertEqual(gov.effective_4h_risk_usd, 50.0)
+            self.assertTrue(gov.circuit_breaker_active)
+
+            # Telegram /chienluoc command
+            poller = TelegramBotPoller(
+                TelegramNotifier(bot_token="", chat_id=""),
+                lambda: {"updated_at_local": "2026-12-09 21:00", "bot_insight": {"governance": {"effective_4h_risk_usd": 50, "effective_short_risk_usd": 50, "circuit_breaker_active": True, "consecutive_losses_today": 3, "downscale_reason": "WinRate 0%"}, "btc_dca": dca}},
+            )
+            reply = poller.handle_command("/chienluoc")
+            self.assertIn("CHIẾN LƯỢC BOT", reply)
+            self.assertIn("$50", reply)
 
 
 if __name__ == "__main__":

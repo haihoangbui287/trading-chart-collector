@@ -37,6 +37,16 @@ from src.telegram.bot import (
     format_summary_html,
 )
 from src.utils.http import build_session
+from src.web.bot_strategy import (
+    CORRELATED_CRYPTO_BASKET,
+    assess_portfolio_context,
+    build_bot_insight,
+    compute_4h_bot_levels,
+    compute_short_tf_levels,
+    evaluate_asset_filters,
+    evaluate_pending_trailing,
+    pick_4h_entry_plan,
+)
 from src.web.orders_store import OrdersStore
 
 logger = logging.getLogger(__name__)
@@ -109,11 +119,12 @@ def fetch_fast_live_prices(session: Any, config: AppConfig) -> dict[str, float]:
             except Exception:
                 pass
 
-    # 2. US 23/5 Stocks via Yahoo Spark (fulldayPrice includes Overnight / Pre / Post)
+    # 2. US 23/5 Stocks via Yahoo Spark in chunks of 15 (fulldayPrice includes Overnight / Pre / Post)
     us_assets = [a for a in config.assets if a.category == "us_stock" and a.yahoo_symbol]
-    if us_assets:
+    for idx in range(0, len(us_assets), 15):
+        chunk = us_assets[idx : idx + 15]
         try:
-            syms_csv = ",".join(a.yahoo_symbol for a in us_assets if a.yahoo_symbol)
+            syms_csv = ",".join(a.yahoo_symbol for a in chunk if a.yahoo_symbol)
             resp = session.get(
                 "https://query1.finance.yahoo.com/v8/finance/spark",
                 params={"symbols": syms_csv, "range": "1d", "interval": "5m"},
@@ -121,7 +132,7 @@ def fetch_fast_live_prices(session: Any, config: AppConfig) -> dict[str, float]:
             )
             if resp.status_code == 200:
                 payload = resp.json()
-                for a in us_assets:
+                for a in chunk:
                     item = payload.get(a.yahoo_symbol) or {}
                     fd = item.get("fulldayPrice")
                     if fd is not None and float(fd) > 0:
@@ -133,7 +144,7 @@ def fetch_fast_live_prices(session: Any, config: AppConfig) -> dict[str, float]:
                             prices[a.symbol] = float(c)
                             break
         except Exception as exc:
-            logger.debug("Fast Yahoo spark failed: %s", exc)
+            logger.debug("Fast Yahoo spark chunk failed: %s", exc)
 
     # 3. VN Stocks via DNSE
     vn_assets = [a for a in config.assets if a.category == "vn_stock" and a.vn_symbol]
@@ -200,6 +211,7 @@ class MarketStateService:
             state_provider=self.get_bot_state,
         )
         self.last_telegram_alerts: list[dict[str, str]] = []
+        self._strategy_alert_ts: dict[str, float] = {}
 
         self._load_disk_cache()
 
@@ -328,7 +340,7 @@ class MarketStateService:
                     logger.warning("Full refresh failed for %s", msg)
                     return macro.symbol, None, msg
 
-            with ThreadPoolExecutor(max_workers=6) as pool:
+            with ThreadPoolExecutor(max_workers=10) as pool:
                 asset_futs = [pool.submit(_collect_one_asset, a) for a in self.config.assets]
                 macro_futs = [pool.submit(_collect_one_macro, m) for m in self.config.macro_assets]
                 sent_fut = pool.submit(fetch_market_sentiment, build_session())
@@ -423,7 +435,11 @@ class MarketStateService:
             "AUTO_TP2": "🏆 <b>TỰ ĐỘNG CHỐT LỜI TP2</b>",
             "AUTO_BE_CLOSE": "🛡️ <b>TỰ ĐỘNG ĐÓNG LỆNH TẠI HÒA VỐN (SAU TP1)</b>",
             "AUTO_SL": "🛑 <b>TỰ ĐỘNG CẮT LỖ (SL)</b>",
-            "AUTO_SIGNAL_OPEN": "🤖 <b>BOT TỰ ĐỘNG MỞ LỆNH MỚI</b>",
+            "AUTO_SIGNAL_OPEN": "🤖 <b>BOT MỞ LỆNH ĐA KHUNG (4H)</b>",
+            "AUTO_SIGNAL_SHORT": "⚡ <b>BOT MỞ LỆNH KHUNG NGẮN (15P-1H)</b>",
+            "AUTO_TRAIL_PENDING": "🧲 <b>TỰ ĐỘNG DỜI LỆNH CHỜ (EMA7 4H)</b>",
+            "SOFT_SL_WARNING": "⚠️ <b>CẢNH BÁO SOFT SL CHỦ ĐỘNG</b>",
+            "SPOT_DCA_ALERT": "💎 <b>CẢNH BÁO MUA SPOT DCA BTC</b>",
         }
         title = icon_map.get(ev.get("event_type", ""), "🔔 <b>CẬP NHẬT LỆNH TỰ ĐỘNG</b>")
         msg = f"{title}\nMã: <b>{ev.get('symbol')}</b> (#{ev.get('order_id')})\n{ev.get('detail')}"
@@ -438,6 +454,20 @@ class MarketStateService:
         except Exception as exc:
             logger.warning("Failed sending Telegram execution event: %s", exc)
 
+    def _get_tf_maps_copy(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            out: dict[str, dict[str, Any]] = {}
+            for s in self.summaries:
+                if s.symbol in self.asset_snapshots:
+                    out[s.symbol] = self.asset_snapshots[s.symbol]
+                elif s.symbol in self.serialized_assets:
+                    out[s.symbol] = self.serialized_assets[s.symbol]
+            for sym, val in self.asset_snapshots.items():
+                out.setdefault(sym, val)
+            for sym, val in self.serialized_assets.items():
+                out.setdefault(sym, val)
+            return out
+
     def _process_auto_trades(self) -> list[dict[str, Any]]:
         settings = self.orders_store.get_settings()
         if not settings.get("auto_execute", True):
@@ -445,6 +475,27 @@ class MarketStateService:
         with self._lock:
             prices_copy = dict(self.live_prices)
         events = self.orders_store.process_live_executions(prices_copy)
+
+        if settings.get("auto_trail_pending", True):
+            tf_maps = self._get_tf_maps_copy()
+            proposals = evaluate_pending_trailing(
+                self.orders_store.list_orders(),
+                prices_copy,
+                tf_maps,
+            )
+            for p in proposals:
+                trailed = self.orders_store.trail_pending_order(
+                    order_id=p["order_id"],
+                    new_entry=p["new_entry"],
+                    new_sl=p["new_sl"],
+                    new_tp1=p["new_tp1"],
+                    new_tp2=p["new_tp2"],
+                    new_capital_usd=p["new_capital_usd"],
+                    detail=p["detail"],
+                )
+                if trailed:
+                    events.append(trailed)
+
         if events:
             with self._lock:
                 self._version += 1
@@ -455,88 +506,278 @@ class MarketStateService:
 
     def _evaluate_auto_signals(self) -> list[dict[str, Any]]:
         settings = self.orders_store.get_settings()
-        if not settings.get("auto_signal_bot", False):
+        run_4h = bool(settings.get("auto_signal_bot", False))
+        run_short = bool(settings.get("auto_short_bot", False))
+        if not run_4h and not run_short:
             return []
+
         with self._lock:
             prices_copy = dict(self.live_prices)
             summaries_copy = list(self.summaries)
             short_by_sym = {s.symbol: s for s in self.short_summaries}
+            deriv_by_sym = {d.symbol: d for d in self.derivatives}
+        tf_maps = self._get_tf_maps_copy()
 
+        all_orders = self.orders_store.list_orders()
         active = self.orders_store.evaluate_active(prices_copy)
-        max_pos = int(settings.get("max_open_positions", 3))
-        if len(active) >= max_pos:
+        perf = self.orders_store.summarize_performance()
+        gov = assess_portfolio_context(
+            perf=perf,
+            all_orders=all_orders,
+            active_orders=active,
+            base_4h_risk=self.config.fixed_risk_usd,
+            base_short_risk=self.config.short_fixed_risk_usd,
+            tz_name=self.config.timezone,
+        )
+        if gov.circuit_breaker_active:
+            logger.info("Bot paused by Circuit Breaker (%d consecutive losses today).", gov.consecutive_losses_today)
             return []
 
-        open_risk = sum(
-            (o.capital_usd * abs(o.entry - o.sl) / o.entry)
-            for o in active
-            if o.status == "Đang mở" and o.capital_usd and o.entry > 0
-        )
+        max_pos = int(settings.get("max_open_positions", 3))
         active_syms = {o.symbol for o in active}
+        open_risk = gov.open_heat_usd
+        corr_dirs = set(gov.active_correlated_directions)
         created_events: list[dict[str, Any]] = []
 
-        ranked = sorted(summaries_copy, key=lambda s: abs(s.weighted_score), reverse=True)
-        for s in ranked:
-            if len(active) + len(created_events) >= max_pos:
-                break
-            if s.symbol in active_syms or s.currency != "USD":
-                continue
-            if abs(s.weighted_score) < 5.5 or not s.suggested_sl_pct or not s.suggested_position_usd:
-                continue
-            short_s = short_by_sym.get(s.symbol)
-            if short_s and (s.weighted_score * short_s.short_weighted_score < 0):
-                continue
-            if open_risk + self.config.fixed_risk_usd > 300.0:
-                continue
+        # 1. Multi-TF 4H Primary Calls (30% Scout / 70% Limit EMA7 4H or 100% Limit + $100/$50 Scaling)
+        if run_4h:
+            ranked = sorted(summaries_copy, key=lambda s: abs(s.weighted_score), reverse=True)
+            for s in ranked:
+                if len(active_syms) >= max_pos:
+                    break
+                if s.symbol in active_syms or s.currency != "USD":
+                    continue
+                if abs(s.weighted_score) < 5.5:
+                    continue
+                is_long = s.weighted_score > 0
+                dir_key = "LONG" if is_long else "SHORT"
+                if s.symbol in CORRELATED_CRYPTO_BASKET and dir_key in corr_dirs:
+                    continue
 
-            price = float(prices_copy.get(s.symbol) or s.current_price)
-            if price <= 0:
-                continue
-            is_long = s.weighted_score > 0
-            sl_ratio = float(s.suggested_sl_pct) / 100.0
-            dec = 2
-            sl_price = round(price * (1.0 - sl_ratio) if is_long else price * (1.0 + sl_ratio), dec)
-            order = self.orders_store.create_order(
-                {
-                    "symbol": s.symbol,
-                    "timeframe": "4H",
-                    "direction": f"{'Long' if is_long else 'Short'} / Auto-Bot ({s.rating_5_tier})",
-                    "status": "Đang mở",
-                    "entry": round(price, dec),
-                    "sl": sl_price,
-                    "tp1": s.tp1_price,
-                    "tp2": s.tp2_price,
-                    "capital_usd": s.suggested_position_usd,
-                    "note": f"[Auto-Bot] Điểm {s.weighted_score:+.1f} | {s.trigger_1h}",
-                    "is_auto": True,
-                }
-            )
-            ev = self.orders_store.record_execution_event(
-                order_id=int(order["id"]),
-                symbol=s.symbol,
-                event_type="AUTO_SIGNAL_OPEN",
-                price=price,
-                pnl_usd=None,
-                detail=(
-                    f"Mở {'Long' if is_long else 'Short'} tại {price:.2f} | "
-                    f"SL {sl_price:.2f} | TP1 {s.tp1_price} | Vốn ${s.suggested_position_usd:,.0f}"
-                ),
-            )
-            created_events.append(ev)
-            active_syms.add(s.symbol)
-            open_risk += self.config.fixed_risk_usd
-            self._notify_execution_event(ev)
+                flt = evaluate_asset_filters(
+                    s.symbol, tf_maps.get(s.symbol), deriv_by_sym.get(s.symbol), s, short_by_sym.get(s.symbol)
+                )
+                if (not is_long and flt.block_short) or (is_long and flt.block_long_chase):
+                    continue
+                short_s = short_by_sym.get(s.symbol)
+                if short_s and (s.weighted_score * short_s.short_weighted_score < 0):
+                    continue
+
+                risk_usd = gov.effective_4h_risk_usd
+                if open_risk + risk_usd > gov.max_heat_usd:
+                    continue
+                price = float(prices_copy.get(s.symbol) or s.current_price or 0.0)
+                if price <= 0:
+                    continue
+
+                mode, entry1, entry2, entry_text = pick_4h_entry_plan(s, tf_maps.get(s.symbol), price, is_long, flt)
+                dec = 0 if s.currency == "VND" else 2
+                ref_note = f"[Auto-Bot 4H | Risk ${risk_usd:.0f} ({gov.downscale_reason}) | Điểm {s.weighted_score:+.1f}]"
+
+                if mode == "LIMIT_100" or entry2 is None:
+                    sl_pct, sl_p, tp1, tp2, cap = compute_4h_bot_levels(entry1, is_long, s.atr_4h_pct, risk_usd, dec)
+                    order = self.orders_store.create_order(
+                        {
+                            "symbol": s.symbol,
+                            "timeframe": "4H",
+                            "direction": f"{'Long' if is_long else 'Short'} / Limit EMA7 4H",
+                            "status": "Chờ khớp",
+                            "entry": entry1,
+                            "sl": sl_p,
+                            "tp1": tp1,
+                            "tp2": tp2,
+                            "capital_usd": cap,
+                            "note": f"{ref_note} {entry_text}",
+                            "is_auto": True,
+                        }
+                    )
+                    ev = self.orders_store.record_execution_event(
+                        order_id=int(order["id"]),
+                        symbol=s.symbol,
+                        event_type="AUTO_SIGNAL_OPEN",
+                        price=entry1,
+                        pnl_usd=None,
+                        detail=f"Chờ {entry_text} | SL {sl_p:.{dec}f} ({sl_pct:.1f}%) | TP1 {tp1:.{dec}f} | Vốn ${cap:,.0f}",
+                    )
+                    created_events.append(ev)
+                    self._notify_execution_event(ev)
+                else:
+                    # 30% Scout (Open) + 70% Limit EMA7 4H (Pending)
+                    r30 = round(risk_usd * 0.30, 2)
+                    r70 = round(risk_usd * 0.70, 2)
+                    sl1_pct, sl1_p, tp1_1, tp2_1, cap1 = compute_4h_bot_levels(entry1, is_long, s.atr_4h_pct, r30, dec)
+                    o1 = self.orders_store.create_order(
+                        {
+                            "symbol": s.symbol,
+                            "timeframe": "4H",
+                            "direction": f"{'Long' if is_long else 'Short'} / 30% Scout",
+                            "status": "Đang mở",
+                            "entry": entry1,
+                            "sl": sl1_p,
+                            "tp1": tp1_1,
+                            "tp2": tp2_1,
+                            "capital_usd": cap1,
+                            "note": f"{ref_note} 30% Scout ({s.rating_5_tier})",
+                            "is_auto": True,
+                        }
+                    )
+                    ev1 = self.orders_store.record_execution_event(
+                        order_id=int(o1["id"]),
+                        symbol=s.symbol,
+                        event_type="AUTO_SIGNAL_OPEN",
+                        price=entry1,
+                        pnl_usd=None,
+                        detail=f"Mở 30% Scout {'Long' if is_long else 'Short'} @ {entry1:.{dec}f} | SL {sl1_p:.{dec}f} | Vốn ${cap1:,.0f}",
+                    )
+                    created_events.append(ev1)
+                    self._notify_execution_event(ev1)
+
+                    sl2_pct, sl2_p, tp1_2, tp2_2, cap2 = compute_4h_bot_levels(entry2, is_long, s.atr_4h_pct, r70, dec)
+                    o2 = self.orders_store.create_order(
+                        {
+                            "symbol": s.symbol,
+                            "timeframe": "4H",
+                            "direction": f"{'Long' if is_long else 'Short'} / 70% Limit EMA7 4H",
+                            "status": "Chờ khớp",
+                            "entry": entry2,
+                            "sl": sl2_p,
+                            "tp1": tp1_2,
+                            "tp2": tp2_2,
+                            "capital_usd": cap2,
+                            "note": f"{ref_note} 70% Limit đón hồi EMA7 4H",
+                            "is_auto": True,
+                        }
+                    )
+                    ev2 = self.orders_store.record_execution_event(
+                        order_id=int(o2["id"]),
+                        symbol=s.symbol,
+                        event_type="AUTO_SIGNAL_OPEN",
+                        price=entry2,
+                        pnl_usd=None,
+                        detail=f"Đặt chờ 70% Limit EMA7 4H @ {entry2:.{dec}f} | SL {sl2_p:.{dec}f} | Vốn ${cap2:,.0f}",
+                    )
+                    created_events.append(ev2)
+                    self._notify_execution_event(ev2)
+                    open_risk += r30
+
+                active_syms.add(s.symbol)
+                if s.symbol in CORRELATED_CRYPTO_BASKET:
+                    corr_dirs.add(dir_key)
+
+        # 2. Short-Timeframe 15p-30p-1H Auto-Bot ($50/trade, SL >= 1.5x ATR 1H, Absorption/Rejection guards)
+        if run_short:
+            summ_map = {s.symbol: s for s in summaries_copy}
+            short_ranked = sorted(self.short_summaries, key=lambda ss: abs(ss.short_weighted_score), reverse=True)
+            for ss in short_ranked:
+                if len(active_syms) >= max_pos:
+                    break
+                if ss.symbol in active_syms or ss.currency != "USD":
+                    continue
+                if abs(ss.short_weighted_score) < 4.0:
+                    continue
+                is_long = ss.short_weighted_score > 0
+                dir_key = "LONG" if is_long else "SHORT"
+                if ss.symbol in CORRELATED_CRYPTO_BASKET and dir_key in corr_dirs:
+                    continue
+                flt = evaluate_asset_filters(ss.symbol, tf_maps.get(ss.symbol), deriv_by_sym.get(ss.symbol), summ_map.get(ss.symbol), ss)
+                if (not is_long and flt.block_short) or (is_long and flt.block_long_chase):
+                    continue
+                # Must align with 4H context unless Absorption/Rejection explicitly permits counter-trend scalp
+                ctx_4h = ss.context_4h_score or 0.0
+                if is_long and ctx_4h <= -2.0 and not flt.absorption_long:
+                    continue
+                if (not is_long) and ctx_4h >= 2.0 and not flt.rejection_short:
+                    continue
+                short_risk = gov.effective_short_risk_usd
+                if open_risk + short_risk > gov.max_heat_usd:
+                    continue
+                price = float(prices_copy.get(ss.symbol) or ss.current_price or 0.0)
+                if price <= 0:
+                    continue
+
+                dec = 0 if ss.currency == "VND" else 2
+                # Anti-chase on extreme 15M/1H RSI -> Limit at EMA20 15M / S1-R1 1H
+                rsi_hot = (ss.rsi_15m or 50) >= 70 or (ss.rsi_1h or 50) >= 70
+                rsi_cold = (ss.rsi_15m or 50) <= 30 or (ss.rsi_1h or 50) <= 30
+                use_limit = (is_long and rsi_hot) or ((not is_long) and rsi_cold) or flt.absorption_long or flt.rejection_short
+                if use_limit:
+                    limit_lvl = (ss.ema20_15m or ss.s1_1h or price * 0.994) if is_long else (ss.ema20_15m or ss.r1_1h or price * 1.006)
+                    if is_long and limit_lvl >= price * 0.998:
+                        limit_lvl = price * 0.995
+                    if (not is_long) and limit_lvl <= price * 1.002:
+                        limit_lvl = price * 1.005
+                    entry_p = round(float(limit_lvl), dec)
+                    st_str = "Chờ khớp"
+                else:
+                    entry_p = round(price, dec)
+                    st_str = "Đang mở"
+
+                swing_ref = ss.swing_low_15m if is_long else ss.swing_high_15m
+                sl_pct, sl_p, tp1, tp2, cap = compute_short_tf_levels(
+                    entry_p, is_long, ss.atr_1h_pct, swing_ref, short_risk, dec
+                )
+                order = self.orders_store.create_order(
+                    {
+                        "symbol": ss.symbol,
+                        "timeframe": "1H (15p-30p)",
+                        "direction": f"{'Long' if is_long else 'Short'} / Bot 15p-1H",
+                        "status": st_str,
+                        "entry": entry_p,
+                        "sl": sl_p,
+                        "tp1": tp1,
+                        "tp2": tp2,
+                        "capital_usd": cap,
+                        "note": f"[Bot Khung ngắn $50 | SL {sl_pct:.2f}% >=1.5x ATR 1H | Điểm {ss.short_weighted_score:+.1f}]",
+                        "is_auto": True,
+                    }
+                )
+                ev = self.orders_store.record_execution_event(
+                    order_id=int(order["id"]),
+                    symbol=ss.symbol,
+                    event_type="AUTO_SIGNAL_SHORT",
+                    price=entry_p,
+                    pnl_usd=None,
+                    detail=f"{st_str} {'Long' if is_long else 'Short'} 15p-1H @ {entry_p:.{dec}f} | SL {sl_p:.{dec}f} ({sl_pct:.1f}%) | Vốn ${cap:,.0f}",
+                )
+                created_events.append(ev)
+                self._notify_execution_event(ev)
+                active_syms.add(ss.symbol)
+                if s_dir := dir_key if ss.symbol in CORRELATED_CRYPTO_BASKET else None:
+                    corr_dirs.add(s_dir)
+                if st_str == "Đang mở":
+                    open_risk += short_risk
 
         if created_events:
             with self._lock:
                 self._version += 1
         return created_events
 
+    def _compute_bot_insight_locked(self) -> dict[str, Any]:
+        prices = dict(self.live_prices)
+        all_orders = self.orders_store.list_orders()
+        active_orders = self.orders_store.evaluate_active(prices)
+        perf = self.orders_store.summarize_performance()
+        tf_maps = self._get_tf_maps_copy()
+        return build_bot_insight(
+            summaries=list(self.summaries),
+            short_summaries=list(self.short_summaries),
+            derivatives=list(self.derivatives),
+            tf_maps=tf_maps,
+            live_prices=prices,
+            perf=perf,
+            all_orders=all_orders,
+            active_orders=active_orders,
+            base_4h_risk=self.config.fixed_risk_usd,
+            base_short_risk=self.config.short_fixed_risk_usd,
+            tz_name=self.config.timezone,
+        )
+
     def _evaluate_and_dispatch_alerts(self) -> None:
         if not self.telegram.is_configured:
             return
         with self._lock:
             prices_copy = dict(self.live_prices)
+            insight = self._compute_bot_insight_locked()
         active = self.orders_store.evaluate_active(prices_copy)
         decisions = self.dedup.evaluate(active)
         for d in decisions:
@@ -550,6 +791,34 @@ class MarketStateService:
                     self.last_telegram_alerts = self.last_telegram_alerts[:20]
             except Exception as exc:
                 logger.warning("Failed sending Telegram alert (%s): %s", d.level, exc)
+
+        # Deduplicated Soft SL & BTC Spot DCA alerts (30 min cooldown)
+        now_ts = time.time()
+        for w in insight.get("soft_sl_warnings", []):
+            key = f"SOFT_SL:{w['order_id']}:{w['level']}"
+            if now_ts - self._strategy_alert_ts.get(key, 0.0) >= 1800.0:
+                self._strategy_alert_ts[key] = now_ts
+                self._notify_execution_event(
+                    {
+                        "event_type": "SOFT_SL_WARNING",
+                        "symbol": w["symbol"],
+                        "order_id": w["order_id"],
+                        "detail": f"{w['reason']}\n👉 {w['action']}",
+                    }
+                )
+        dca = insight.get("btc_dca") or {}
+        if dca.get("active"):
+            key = f"SPOT_DCA:{dca.get('zone_price')}"
+            if now_ts - self._strategy_alert_ts.get(key, 0.0) >= 3600.0:
+                self._strategy_alert_ts[key] = now_ts
+                self._notify_execution_event(
+                    {
+                        "event_type": "SPOT_DCA_ALERT",
+                        "symbol": "BTC",
+                        "order_id": 0,
+                        "detail": dca.get("message", ""),
+                    }
+                )
 
     def _analysis_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -580,6 +849,7 @@ class MarketStateService:
                 "sentiment": self.sentiment,
                 "macro_snapshots": dict(self.macro_snapshots),
                 "asset_snapshots": dict(self.asset_snapshots),
+                "bot_insight": self._compute_bot_insight_locked(),
             }
 
     def get_snapshot_payload(self) -> dict[str, Any]:
@@ -639,6 +909,7 @@ class MarketStateService:
                         }
                     )
 
+            bot_insight = self._compute_bot_insight_locked()
             return {
                 "version": self._version,
                 "updated_at_local": self.updated_at_local,
@@ -662,9 +933,10 @@ class MarketStateService:
                 "macros": macros_compact,
                 "active_orders": [asdict(o) for o in active_orders],
                 "all_orders": self.orders_store.list_orders(),
-                "execution_events": self.orders_store.list_execution_events(limit=20),
+                "execution_events": self.orders_store.list_execution_events(limit=25),
                 "settings": self.orders_store.get_settings(),
                 "performance": asdict(perf),
+                "bot_insight": bot_insight,
                 "portfolio_heat": {
                     "open_risk_usd": round(total_risk, 2),
                     "max_risk_usd": 300.0,
@@ -706,8 +978,27 @@ class MarketStateService:
         lines = [
             f"Dữ liệu thị trường Realtime lúc {snap['price_updated_at_local'] or snap['updated_at_local']} GMT+7 "
             f"(Đồ thị đầy đủ: {snap['updated_at_local']} GMT+7):",
-            f"- Điểm TB 10 mã: {snap['avg_score']:+.1f} ({snap['overall_rating']}) | Khung ngắn: {snap['avg_short_score']:+.1f}",
+            f"- Điểm TB {len(snap.get('summaries', []))} mã: {snap['avg_score']:+.1f} ({snap['overall_rating']}) | Khung ngắn: {snap['avg_short_score']:+.1f}",
         ]
+        bi = snap.get("bot_insight") or {}
+        gov = bi.get("governance") or {}
+        pc = bi.get("primary_call")
+        dca = bi.get("btc_dca") or {}
+        if gov:
+            lines.append(
+                f"- PortfolioContext: Risk 4H hiện tại ${gov.get('effective_4h_risk_usd', 100):.0f} "
+                f"({gov.get('downscale_reason', '')}) | Circuit Breaker: "
+                f"{'ĐANG NGẮT MẠCH 24H' if gov.get('circuit_breaker_active') else 'An toàn'} "
+                f"({gov.get('consecutive_losses_today', 0)} SL liên tiếp hôm nay)"
+            )
+        if pc:
+            lines.append(
+                f"- KÈO CHỦ ĐẠO (Primary Call): {pc['direction']} {pc['symbol']} ({pc['rating']} {pc['weighted_score']:+.1f}) | "
+                f"{pc['entry_text']} | SL {pc['sl']} ({pc['sl_pct']:.1f}%) | TP1 {pc['tp1']} | TP2 {pc['tp2']} | "
+                f"Flip: {pc['flip_trigger']}"
+            )
+        if dca.get("message"):
+            lines.append(f"- Spot DCA BTC: {dca['message']}")
         sent = snap.get("sentiment")
         if sent and sent.get("fear_greed_value") is not None:
             lines.append(
@@ -721,7 +1012,7 @@ class MarketStateService:
         if macro_txt:
             lines.append(f"- Vĩ mô: {macro_txt}")
 
-        lines.append("\n1. MA TRẬN 10 MÃ (Đa khung + Khung ngắn):")
+        lines.append(f"\n1. MA TRẬN {len(snap.get('summaries', []))} MÃ (Đa khung + Khung ngắn):")
         short_by_sym = {s["symbol"]: s for s in snap.get("short_summaries", [])}
         for s in snap.get("summaries", []):
             sh = short_by_sym.get(s["symbol"], {})

@@ -105,6 +105,8 @@ class OrdersStore:
             defaults = {
                 "auto_execute": "1",
                 "auto_signal_bot": "0",
+                "auto_short_bot": "0",
+                "auto_trail_pending": "1",
                 "max_open_positions": "3",
             }
             for k, v in defaults.items():
@@ -118,21 +120,19 @@ class OrdersStore:
         return {
             "auto_execute": raw.get("auto_execute", "1") == "1",
             "auto_signal_bot": raw.get("auto_signal_bot", "0") == "1",
+            "auto_short_bot": raw.get("auto_short_bot", "0") == "1",
+            "auto_trail_pending": raw.get("auto_trail_pending", "1") == "1",
             "max_open_positions": int(raw.get("max_open_positions", "3")),
         }
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
-            if "auto_execute" in updates:
-                conn.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('auto_execute', ?)",
-                    ("1" if bool(updates["auto_execute"]) else "0",),
-                )
-            if "auto_signal_bot" in updates:
-                conn.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('auto_signal_bot', ?)",
-                    ("1" if bool(updates["auto_signal_bot"]) else "0",),
-                )
+            for bool_key in ("auto_execute", "auto_signal_bot", "auto_short_bot", "auto_trail_pending"):
+                if bool_key in updates:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                        (bool_key, "1" if bool(updates[bool_key]) else "0"),
+                    )
             if "max_open_positions" in updates:
                 val = max(1, min(10, int(updates["max_open_positions"])))
                 conn.execute(
@@ -522,6 +522,22 @@ class OrdersStore:
         profit_factor = (gross_profit / abs(gross_loss)) if gross_loss < 0 else (99.99 if gross_profit > 0 else 0.0)
         avg_pnl = (net_pnl / closed_count) if closed_count > 0 else 0.0
 
+        avg_win = (gross_profit / wins) if wins > 0 else 0.0
+        avg_loss = (abs(gross_loss) / losses) if losses > 0 else 0.0
+        win_prob = (wins / closed_count) if closed_count > 0 else 0.0
+        expectancy = (win_prob * avg_win) - ((1.0 - win_prob) * avg_loss) if closed_count > 0 else 0.0
+
+        equity = 0.0
+        peak = 0.0
+        max_dd = 0.0
+        for t in closed_trades:
+            equity += t.pnl_usd
+            if equity > peak:
+                peak = equity
+            dd = peak - equity
+            if dd > max_dd:
+                max_dd = dd
+
         by_asset_rows = [
             AssetPerformanceRow(
                 symbol=sym,
@@ -549,8 +565,59 @@ class OrdersStore:
             gross_loss_usd=gross_loss,
             profit_factor=profit_factor,
             avg_pnl_usd=avg_pnl,
+            expectancy_usd=round(expectancy, 2),
+            max_drawdown_usd=round(max_dd, 2),
             by_asset=by_asset_rows,
             recent_closed=list(reversed(closed_trades[-10:])),
+        )
+
+    def trail_pending_order(
+        self,
+        order_id: int,
+        new_entry: float,
+        new_sl: float,
+        new_tp1: float | None,
+        new_tp2: float | None,
+        new_capital_usd: float | None,
+        detail: str,
+    ) -> dict[str, Any] | None:
+        """Dynamically adjust a pending Limit order (EMA7 4H / S1-R1 1H trailing)."""
+        existing = self.get_order(order_id)
+        if not existing or existing["status"] != "Chờ khớp":
+            return None
+        tz = ZoneInfo(self.timezone_name)
+        now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M")
+        sym = str(existing["symbol"]).upper()
+        dec = 0 if sym == "FPT" else 2
+        old_entry = float(existing["entry"])
+        note = str(existing.get("note") or "").strip()
+        tag = f"[Dời Limit {old_entry:.{dec}f}->{new_entry:.{dec}f} lúc {now_str}]"
+        new_note = f"{note} {tag}".strip()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE orders
+                SET entry = ?, sl = ?, tp1 = ?, tp2 = ?, capital_usd = ?, note = ?
+                WHERE id = ? AND status = 'Chờ khớp'
+                """,
+                (
+                    round(new_entry, dec),
+                    round(new_sl, dec),
+                    round(new_tp1, dec) if new_tp1 is not None else None,
+                    round(new_tp2, dec) if new_tp2 is not None else None,
+                    round(new_capital_usd, 2) if new_capital_usd is not None else existing.get("capital_usd"),
+                    new_note,
+                    order_id,
+                ),
+            )
+            conn.commit()
+        return self.record_execution_event(
+            order_id=order_id,
+            symbol=sym,
+            event_type="AUTO_TRAIL_PENDING",
+            price=new_entry,
+            pnl_usd=None,
+            detail=detail,
         )
 
     def process_live_executions(self, live_prices: dict[str, float]) -> list[dict[str, Any]]:
@@ -619,12 +686,18 @@ class OrdersStore:
                 if tp1_hit and total_pnl > 0:
                     new_status = "Chốt lời"
                     ev_type = "AUTO_BE_CLOSE"
-                    tag = f"[Auto-BE @ {live:.{dec}f} lúc {now_str}: tổng lãi ${total_pnl:+.2f}]"
+                    tag = (
+                        f"[Auto-BE @ {live:.{dec}f} lúc {now_str}: tổng lãi ${total_pnl:+.2f} | "
+                        f"Phản tư: {direction} ({o['timeframe']}) -> BE sau TP1 -> Giữ kỷ luật dời SL hòa vốn]"
+                    )
                     detail = f"Chạm SL hòa vốn sau TP1 tại {live:.{dec}f} | Tổng PnL: ${total_pnl:+.2f}"
                 else:
                     new_status = "Cắt lỗ"
                     ev_type = "AUTO_SL"
-                    tag = f"[Auto-SL @ {live:.{dec}f} lúc {now_str}: ${total_pnl:+.2f}]"
+                    tag = (
+                        f"[Auto-SL @ {live:.{dec}f} lúc {now_str}: ${total_pnl:+.2f} | "
+                        f"Phản tư: {direction} ({o['timeframe']}) -> Dính SL -> Kiểm tra Soft SL/ATR buffer trước khi vào lại]"
+                    )
                     detail = f"Tự động cắt lỗ tại {live:.{dec}f} (SL {sl:.{dec}f}) | PnL: ${total_pnl:+.2f}"
 
                 new_note = f"{note} {tag}".strip()
@@ -638,7 +711,10 @@ class OrdersStore:
 
             elif hit_tp2:
                 total_pnl = round(partial_pnl + rem_pnl, 2)
-                tag = f"[Auto-TP2 @ {live:.{dec}f} lúc {now_str}: ${total_pnl:+.2f}]"
+                tag = (
+                    f"[Auto-TP2 @ {live:.{dec}f} lúc {now_str}: ${total_pnl:+.2f} | "
+                    f"Phản tư: {direction} ({o['timeframe']}) -> Đạt TP2 -> Duy trì chia TP1 50%+gồng]"
+                )
                 new_note = f"{note} {tag}".strip()
                 detail = f"Tự động chốt lời TP2 tại {live:.{dec}f} (TP2 {tp2:.{dec}f}) | PnL: ${total_pnl:+.2f}"
                 with self._lock, self._connect() as conn:

@@ -200,6 +200,246 @@
       "matrix_row": 21
     },
     {
+      "symbol": "TSM",
+      "name": "Taiwan Semiconductor (TSMC)",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "TSM",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 22
+    },
+    {
+      "symbol": "ASML",
+      "name": "ASML Holding N.V.",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "ASML",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 23
+    },
+    {
+      "symbol": "AMAT",
+      "name": "Applied Materials Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "AMAT",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 24
+    },
+    {
+      "symbol": "MRVL",
+      "name": "Marvell Technology Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "MRVL",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 25
+    },
+    {
+      "symbol": "ANET",
+      "name": "Arista Networks Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "ANET",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 26
+    },
+    {
+      "symbol": "SNDK",
+      "name": "Sandisk Corporation",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "SNDK",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 27
+    },
+    {
+      "symbol": "AAPL",
+      "name": "Apple Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "AAPL",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 28
+    },
+    {
+      "symbol": "CRWD",
+      "name": "CrowdStrike Holdings",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "CRWD",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 29
+    },
+    {
+      "symbol": "PANW",
+      "name": "Palo Alto Networks",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "PANW",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 30
+    },
+    {
+      "symbol": "VST",
+      "name": "Vistra Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "VST",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 31
+    },
+    {
+      "symbol": "CEG",
+      "name": "Constellation Energy",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "CEG",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 32
+    },
+    {
+      "symbol": "GEV",
+      "name": "GE Vernova Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "GEV",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 33
+    },
+    {
+      "symbol": "XOM",
+      "name": "Exxon Mobil Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "XOM",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 34
+    },
+    {
+      "symbol": "JPM",
+      "name": "JPMorgan Chase & Co",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "JPM",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 35
+    },
+    {
+      "symbol": "GS",
+      "name": "Goldman Sachs Group",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "GS",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 36
+    },
+    {
+      "symbol": "V",
+      "name": "Visa Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "V",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 37
+    },
+    {
+      "symbol": "BRK.B",
+      "name": "Berkshire Hathaway (B)",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "BRK-B",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 38
+    },
+    {
+      "symbol": "LLY",
+      "name": "Eli Lilly and Company",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "LLY",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 39
+    },
+    {
+      "symbol": "UNH",
+      "name": "UnitedHealth Group",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "UNH",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 40
+    },
+    {
+      "symbol": "WMT",
+      "name": "Walmart Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "WMT",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 41
+    },
+    {
+      "symbol": "COST",
+      "name": "Costco Wholesale Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "COST",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 42
+    },
+    {
+      "symbol": "LMT",
+      "name": "Lockheed Martin Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "LMT",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 43
+    },
+    {
+      "symbol": "HWM",
+      "name": "Howmet Aerospace Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "HWM",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 44
+    },
+    {
+      "symbol": "COIN",
+      "name": "Coinbase Global Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "COIN",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 45
+    },
+    {
       "symbol": "FPT",
       "name": "CTCP FPT (HOSE)",
       "category": "vn_stock",

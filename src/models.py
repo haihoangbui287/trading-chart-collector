@@ -265,5 +265,7 @@ class TradingPerformanceSummary:
     gross_loss_usd: float
     profit_factor: float
     avg_pnl_usd: float
+    expectancy_usd: float = 0.0
+    max_drawdown_usd: float = 0.0
     by_asset: list[AssetPerformanceRow] = field(default_factory=list)
     recent_closed: list[ClosedTradeSummary] = field(default_factory=list)

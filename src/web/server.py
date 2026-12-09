@@ -67,6 +67,8 @@ class TelegramTestRequest(BaseModel):
 class SettingsUpdateRequest(BaseModel):
     auto_execute: bool | None = None
     auto_signal_bot: bool | None = None
+    auto_short_bot: bool | None = None
+    auto_trail_pending: bool | None = None
     max_open_positions: int | None = Field(default=None, ge=1, le=10)
 
 
@@ -121,7 +123,15 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
     @app.post("/api/refresh")
     async def trigger_refresh() -> dict[str, Any]:
         threading.Thread(target=state_service.run_full_refresh, daemon=True).start()
-        return {"ok": True, "message": "Đã kích hoạt làm mới toàn bộ 10 mã & chỉ số vĩ mô."}
+        return {
+            "ok": True,
+            "message": f"Đã kích hoạt làm mới toàn bộ {len(state_service.config.assets)} mã & chỉ số vĩ mô.",
+        }
+
+    @app.get("/api/bot/insight")
+    async def bot_insight() -> dict[str, Any]:
+        snap = state_service.get_snapshot_payload()
+        return {"bot_insight": snap["bot_insight"], "settings": snap["settings"]}
 
     @app.get("/api/gemini-prompt")
     async def gemini_prompt() -> dict[str, str]:
@@ -149,6 +159,7 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
                         "execution_events": payload["execution_events"],
                         "settings": payload["settings"],
                         "portfolio_heat": payload["portfolio_heat"],
+                        "bot_insight": payload["bot_insight"],
                         "refresh_in_progress": payload["refresh_in_progress"],
                     }
                     yield f"event: tick\ndata: {json.dumps(light, ensure_ascii=False)}\n\n"
@@ -172,6 +183,7 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
             "settings": snap["settings"],
             "performance": snap["performance"],
             "portfolio_heat": snap["portfolio_heat"],
+            "bot_insight": snap["bot_insight"],
         }
 
     @app.get("/api/settings")
@@ -184,7 +196,7 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
         updated = state_service.orders_store.update_settings(updates)
         if updated.get("auto_execute"):
             state_service._process_auto_trades()
-        if updated.get("auto_signal_bot"):
+        if updated.get("auto_signal_bot") or updated.get("auto_short_bot"):
             state_service._evaluate_auto_signals()
         return {"ok": True, "settings": updated}
 

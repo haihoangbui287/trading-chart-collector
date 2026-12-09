@@ -198,7 +198,17 @@ function renderTopHeader() {
   $("cnt-all").textContent = all.length;
   $("cnt-us").textContent = all.filter((s) => s.category === "us_stock").length;
   $("cnt-crypto").textContent = all.filter((s) => s.category === "crypto").length;
-  $("cnt-vn").textContent = all.filter((s) => s.category === "vn_stock").length;
+  // Sync dynamic symbol select options in modal
+  const symSelect = $("f-symbol");
+  if (symSelect && all.length) {
+    const currentVal = symSelect.value;
+    symSelect.innerHTML = all
+      .map((s) => `<option value="${escapeHtml(s.symbol)}">${escapeHtml(s.symbol)} — ${escapeHtml(s.name)}</option>`)
+      .join("");
+    if (currentVal && all.some((s) => s.symbol === currentVal)) {
+      symSelect.value = currentVal;
+    }
+  }
 
   // Telegram status
   const tg = snap.telegram || {};
@@ -206,7 +216,7 @@ function renderTopHeader() {
   if (tg.configured) {
     tgBadge.className = "badge badge-bull";
     tgBadge.textContent = tg.bot_username ? `@${tg.bot_username}` : "Đã kết nối";
-    $("tg-desc").innerHTML = "Bot đang bật cảnh báo tự động khi lệnh sát SL/TP/Entry và nhận lệnh <code>/tomtat</code>, <code>/gia ANT</code>, <code>/lenh</code>.";
+    $("tg-desc").innerHTML = "Bot đang bật cảnh báo tự động (SL/TP/Soft SL/Spot DCA) và nhận lệnh <code>/tomtat</code>, <code>/chienluoc</code>, <code>/gia ANT</code>, <code>/lenh</code>.";
   } else if (tg.has_token) {
     tgBadge.className = "badge badge-accent";
     tgBadge.textContent = tg.bot_username ? `@${tg.bot_username} (Chờ /id)` : "Chờ ghép Chat ID";
@@ -556,6 +566,40 @@ function renderOrdersAndHeat() {
     });
   }
 
+  // Render Bot Strategy Brain insight (Primary Call, $100/$50 Risk, Circuit Breaker, Soft SL, BTC DCA)
+  const brainEl = $("bot-brain-box");
+  if (brainEl && snap.bot_insight) {
+    const bi = snap.bot_insight;
+    const gov = bi.governance || {};
+    const pc = bi.primary_call;
+    const dca = bi.btc_dca || {};
+    const softSl = bi.soft_sl_warnings || [];
+    const guards = bi.active_guards || [];
+
+    const riskCls = gov.downscaled_to_50 ? "badge-amber" : "badge-bull";
+    const cbCls = gov.circuit_breaker_active ? "badge-bear" : "badge-bull";
+    const pcHtml = pc
+      ? `<div class="brain-row"><strong>Kèo chủ đạo:</strong> <span class="${pc.direction === "LONG" ? "pos" : "neg"}">${escapeHtml(pc.direction)} ${escapeHtml(pc.symbol)}</span> (${pc.weighted_score >= 0 ? "+" : ""}${fmtNum(pc.weighted_score, 1)})<div class="muted">${escapeHtml(pc.entry_text)} | SL ${pc.sl} | TP1 ${pc.tp1}</div></div>`
+      : `<div class="brain-row muted">Kèo chủ đạo: Bộ lọc đang chặn kèo đuổi / chờ xác nhận nến đóng.</div>`;
+    const softHtml = softSl.length
+      ? `<div class="brain-warn">⚠️ Soft SL: ${softSl.map((w) => `${escapeHtml(w.symbol)} #${w.order_id} (${escapeHtml(w.reason)})`).join(" ; ")}</div>`
+      : "";
+    const dcaHtml = dca.message
+      ? `<div class="brain-row muted">${dca.active ? "💎 " : ""}${escapeHtml(dca.message)}</div>`
+      : "";
+    const guardHtml = guards.length
+      ? `<div class="brain-row muted">🛡️ Chặn nhiễu: ${guards.map((g) => `<b>${escapeHtml(g.symbol)}</b>`).join(", ")}</div>`
+      : "";
+
+    brainEl.innerHTML = `
+      <div class="brain-badges">
+        <span class="badge ${riskCls}">Risk 4H: $${fmtNum(gov.effective_4h_risk_usd || 100, 0)}</span>
+        <span class="badge ${cbCls}">${gov.circuit_breaker_active ? "Ngắt mạch 24h (" + gov.consecutive_losses_today + " SL)" : "Circuit: An toàn"}</span>
+      </div>
+      ${pcHtml}${softHtml}${dcaHtml}${guardHtml}
+    `;
+  }
+
   renderJournalTab();
 }
 
@@ -565,9 +609,9 @@ function renderJournalTab() {
   const p = snap.performance || {};
   $("perf-summary").innerHTML = `
     <div class="perf-tile"><span>Tổng lệnh / Đã đóng</span><strong class="mono">${p.total_orders || 0} / ${p.closed_orders || 0}</strong></div>
-    <div class="perf-tile"><span>Tỷ lệ thắng (Win Rate)</span><strong class="mono">${fmtNum(p.win_rate_pct, 1)}% (${p.wins || 0}W - ${p.losses || 0}L)</strong></div>
+    <div class="perf-tile"><span>Win Rate</span><strong class="mono">${fmtNum(p.win_rate_pct, 1)}% (${p.wins || 0}W - ${p.losses || 0}L)</strong></div>
     <div class="perf-tile"><span>Lãi / Lỗ ròng</span><strong class="mono ${clsSign(p.net_pnl_usd)}">${(p.net_pnl_usd || 0) >= 0 ? "+" : "-"}$${fmtNum(Math.abs(p.net_pnl_usd || 0), 2)}</strong></div>
-    <div class="perf-tile"><span>Profit Factor</span><strong class="mono">${fmtNum(p.profit_factor, 2)}</strong></div>
+    <div class="perf-tile"><span>PF / Expectancy / MaxDD</span><strong class="mono">${fmtNum(p.profit_factor, 2)} | ${p.expectancy_usd >= 0 ? "+" : "-"}$${fmtNum(Math.abs(p.expectancy_usd || 0), 1)} | -$${fmtNum(p.max_drawdown_usd || 0, 0)}</strong></div>
   `;
 
   const tbody = $("journal-tbody");
@@ -617,7 +661,11 @@ function renderJournalTab() {
       AUTO_TP2: ["Chốt lời TP2", "badge-bull"],
       AUTO_BE_CLOSE: ["Đóng hòa vốn", "badge-amber"],
       AUTO_SL: ["Cắt lỗ SL", "badge-bear"],
-      AUTO_SIGNAL_OPEN: ["Bot mở lệnh", "badge-accent"],
+      AUTO_SIGNAL_OPEN: ["Bot 4H mở", "badge-accent"],
+      AUTO_SIGNAL_SHORT: ["Bot 15p-1H mở", "badge-accent"],
+      AUTO_TRAIL_PENDING: ["Dời Limit EMA7", "badge-amber"],
+      SOFT_SL_WARNING: ["Cảnh báo Soft SL", "badge-bear"],
+      SPOT_DCA_ALERT: ["Spot DCA BTC", "badge-bull"],
     };
     evBody.innerHTML = events
       .map((ev) => {
@@ -640,7 +688,9 @@ function renderJournalTab() {
   // Sync Auto-Trade toggle checkboxes
   if (snap.settings) {
     $("chk-auto-execute").checked = Boolean(snap.settings.auto_execute);
+    $("chk-auto-trail").checked = Boolean(snap.settings.auto_trail_pending ?? true);
     $("chk-auto-signal").checked = Boolean(snap.settings.auto_signal_bot);
+    $("chk-auto-short").checked = Boolean(snap.settings.auto_short_bot);
   }
 }
 
@@ -1074,6 +1124,7 @@ function connectSSE() {
         if (data.performance) state.snapshot.performance = data.performance;
         if (data.execution_events) state.snapshot.execution_events = data.execution_events;
         if (data.settings) state.snapshot.settings = data.settings;
+        if (data.bot_insight) state.snapshot.bot_insight = data.bot_insight;
         state.snapshot.portfolio_heat = data.portfolio_heat || state.snapshot.portfolio_heat;
         state.snapshot.price_updated_at_local = data.price_updated_at_local;
         renderOrdersAndHeat();
@@ -1315,8 +1366,16 @@ $("chk-auto-execute").addEventListener("change", (ev) => {
   saveAutoSetting({ auto_execute: ev.target.checked });
 });
 
+$("chk-auto-trail").addEventListener("change", (ev) => {
+  saveAutoSetting({ auto_trail_pending: ev.target.checked });
+});
+
 $("chk-auto-signal").addEventListener("change", (ev) => {
   saveAutoSetting({ auto_signal_bot: ev.target.checked });
+});
+
+$("chk-auto-short").addEventListener("change", (ev) => {
+  saveAutoSetting({ auto_short_bot: ev.target.checked });
 });
 $("btn-close-modal").addEventListener("click", () => $("order-modal").close());
 $("btn-cancel-modal").addEventListener("click", () => $("order-modal").close());

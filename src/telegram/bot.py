@@ -193,6 +193,47 @@ def format_summary_html(
     return "\n".join(lines)
 
 
+def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) -> str:
+    """Format Primary Call, $100/$50 Risk Governance, Circuit Breaker, Soft SL, and BTC DCA for Telegram."""
+    gov = bot_insight.get("governance") or {}
+    pc = bot_insight.get("primary_call")
+    dca = bot_insight.get("btc_dca") or {}
+    soft_sl = bot_insight.get("soft_sl_warnings") or []
+    guards = bot_insight.get("active_guards") or []
+
+    cb_txt = (
+        f"🛑 ĐANG NGẮT MẠCH 24H ({gov.get('consecutive_losses_today', 0)} SL liên tiếp)"
+        if gov.get("circuit_breaker_active")
+        else "✅ An toàn"
+    )
+    lines = [
+        f"🧠 <b>CHIẾN LƯỢC BOT ĐA KHUNG &amp; 15P-1H ({_esc(updated_at_local)} GMT+7)</b>",
+        f"• Risk 4H hiện tại: <b>${gov.get('effective_4h_risk_usd', 100):.0f}/lệnh</b> ({_esc(gov.get('downscale_reason', ''))}) | 15p-1H: <b>${gov.get('effective_short_risk_usd', 50):.0f}</b>",
+        f"• Circuit Breaker: {cb_txt} | Heat: ${gov.get('open_heat_usd', 0):.0f}/${gov.get('max_heat_usd', 300):.0f}",
+        "",
+    ]
+    if pc:
+        lines.extend(
+            [
+                f"🎯 <b>KÈO CHỦ ĐẠO: {_esc(pc['direction'])} {_esc(pc['symbol'])}</b> ({_esc(pc['rating'])} {pc['weighted_score']:+.1f})",
+                f"   Vào lệnh: {_esc(pc['entry_text'])}",
+                f"   SL: <code>{pc['sl']}</code> ({pc['sl_pct']:.1f}%) | TP1: <code>{pc['tp1']}</code> | TP2: <code>{pc['tp2']}</code>",
+                f"   Flip Trigger: {_esc(pc['flip_trigger'])}",
+            ]
+        )
+    else:
+        lines.append("⏸️ <b>Kèo chủ đạo:</b> Hiện bộ lọc đang chặn kèo đuổi / chờ cấu trúc rõ hơn.")
+    if soft_sl:
+        lines.append("")
+        for w in soft_sl[:3]:
+            lines.append(f"⚠️ <b>Soft SL {_esc(w['symbol'])} #{w['order_id']}:</b> {_esc(w['reason'])}")
+    if dca.get("message"):
+        lines.append(f"\n💎 <b>Spot DCA BTC:</b> {_esc(dca['message'])}")
+    if guards:
+        lines.append("\n🛡️ <b>Bộ lọc kích hoạt:</b> " + ", ".join(f"{g['symbol']}" for g in guards[:6]))
+    return "\n".join(lines)
+
+
 def format_short_tf_html(short_summaries: list[ShortTimeframeSummary], updated_at_local: str) -> str:
     """Format short-timeframe (15M-30M-1H) summary for Telegram."""
     lines = [f"⚡ <b>KHUNG NGẮN 15M-30M-1H ({_esc(updated_at_local)} GMT+7)</b>", ""]
@@ -410,8 +451,9 @@ class TelegramBotPoller:
             return (
                 "🤖 <b>Trợ lý Trading Desk 24/7</b>\n\n"
                 "Các lệnh hỗ trợ:\n"
-                f"• <code>/tomtat</code> — Bảng điểm hội tụ {len(summaries) or 16} mã + Vĩ mô\n"
-                "• <code>/gia ANT</code> (hoặc BTC, NVDA, MU, TSLA, FPT...) — Chi tiết 1 mã\n"
+                f"• <code>/tomtat</code> — Bảng điểm hội tụ {len(summaries) or 40} mã + Vĩ mô\n"
+                "• <code>/chienluoc</code> — Kèo chủ đạo, Risk $100/$50, Bộ lọc &amp; Spot DCA BTC\n"
+                "• <code>/gia ANT</code> (hoặc BTC, NVDA, TSM, BRK.B, FPT...) — Chi tiết 1 mã\n"
                 "• <code>/khungngan</code> — Tín hiệu khung 15M-30M-1H\n"
                 "• <code>/lenh</code> — Theo dõi lệnh đang mở, PnL &amp; Portfolio Heat\n"
                 "• <code>/id</code> — Xem Chat ID hiện tại"
@@ -420,6 +462,11 @@ class TelegramBotPoller:
             if not summaries:
                 return "⏳ Hệ thống đang thu thập dữ liệu lần đầu, vui lòng thử lại sau vài giây."
             return format_summary_html(summaries, sentiment, macro_snapshots, updated)
+        if cmd in {"/chienluoc", "/bot", "/strategy"}:
+            bi = state.get("bot_insight")
+            if not bi:
+                return "⏳ Hệ thống đang khởi tạo chiến lược bot, vui lòng thử lại sau vài giây."
+            return format_bot_insight_html(bi, updated)
         if cmd in {"/khungngan", "/short"}:
             if not short_summaries:
                 return "⏳ Chưa có dữ liệu khung ngắn, vui lòng thử lại sau vài giây."

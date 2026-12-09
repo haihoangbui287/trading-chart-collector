@@ -297,10 +297,19 @@
             <span>Tự khớp Entry, chốt TP1 (50%+BE), TP2 &amp; SL</span>
           </label>
           <label class="switch-row">
+            <input type="checkbox" id="chk-auto-trail" checked />
+            <span>Tự động dời lệnh chờ theo EMA7 4H (&ge; 1.5%)</span>
+          </label>
+          <label class="switch-row">
             <input type="checkbox" id="chk-auto-signal" />
-            <span>Bot tự tạo lệnh khi có tín hiệu mạnh</span>
+            <span>Bot mở kèo Đa khung 4H (30% Scout / 70% EMA7)</span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="chk-auto-short" />
+            <span>Bot mở kèo Khung ngắn 15p-1H ($50, SL &ge; 1.5x ATR)</span>
           </label>
         </div>
+        <div class="bot-brain-box" id="bot-brain-box"></div>
       </section>
 
       <section class="rail-panel">
@@ -318,8 +327,8 @@
           <h2>Bot cảnh báo Telegram</h2>
           <span class="badge" id="tg-badge">Chưa cấu hình</span>
         </div>
-        <p class="rail-desc" id="tg-desc">
-          Cấu hình <code>TELEGRAM_BOT_TOKEN</code> và <code>TELEGRAM_CHAT_ID</code> trong file <code>.env</code> để nhận cảnh báo sát SL/TP tức thời và tra cứu bằng lệnh <code>/tomtat</code>, <code>/gia ANT</code>, <code>/lenh</code>.
+          <p class="rail-desc" id="tg-desc">
+          Cấu hình <code>TELEGRAM_BOT_TOKEN</code> và <code>TELEGRAM_CHAT_ID</code> trong file <code>.env</code> để nhận cảnh báo sát SL/TP tức thời và tra cứu bằng lệnh <code>/tomtat</code>, <code>/chienluoc</code>, <code>/gia ANT</code>, <code>/lenh</code>.
         </p>
         <div class="rail-actions">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-tg-test">Gửi thử Telegram</button>
