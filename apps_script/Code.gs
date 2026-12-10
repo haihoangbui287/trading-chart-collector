@@ -14,7 +14,12 @@ const TAB_COLORS = {
   indicators: "#219687",
   candles: "#F5A623",
   macro: "#7A40C7",
+  bot_orders: "#0F9D58",
+  bot_stats: "#F4B400",
 };
+
+const BOT_ORDERS_TAB = "Bot So Lenh";
+const BOT_STATS_TAB = "Bot Hieu Suat 5 PP";
 
 const HEADER_ROW_MAP = {
   summary: 5,
@@ -66,6 +71,12 @@ function doPost(e) {
     }
     if (payload.action === "update_tabs") {
       return handleUpdateTabs_(ss, payload);
+    }
+    if (payload.action === "sync_bot_state") {
+      return handleSyncBotState_(ss, payload);
+    }
+    if (payload.action === "load_bot_state") {
+      return handleLoadBotState_(ss);
     }
     return jsonOut_({ ok: false, error: "Unknown action: " + payload.action });
   } catch (err) {
@@ -188,6 +199,422 @@ function handleUpdateTabs_(ss, payload) {
 
   SpreadsheetApp.flush();
   return jsonOut_({ ok: true, updated_tabs: updated });
+}
+
+// =========================================================================
+// BOT ORDERS + 5-STRATEGY LEADERBOARD SYNC & RESTORE (Render Persistence)
+// =========================================================================
+
+function styleHeaderRow_(sheet, rowIdx, colCount, bgColor) {
+  const rng = sheet.getRange(rowIdx, 1, 1, colCount);
+  rng
+    .setBackground(bgColor || "#1C293D")
+    .setFontColor("#FFFFFF")
+    .setFontWeight("bold")
+    .setHorizontalAlignment("center")
+    .setVerticalAlignment("middle")
+    .setWrap(true);
+}
+
+function toCellNum_(v) {
+  if (v === null || v === undefined || v === "") return "";
+  const n = Number(v);
+  return isNaN(n) ? "" : n;
+}
+
+function handleSyncBotState_(ss, payload) {
+  const orders = Array.isArray(payload.orders) ? payload.orders : [];
+  const perf = payload.performance || {};
+  const settings = payload.settings || {};
+  const events = Array.isArray(payload.execution_events) ? payload.execution_events : [];
+  const tz = ss.getSpreadsheetTimeZone() || "Asia/Bangkok";
+  const syncedAt = String(
+    payload.updated_at_local || Utilities.formatDate(new Date(), tz, "yyyy-MM-dd HH:mm:ss")
+  );
+  const forceEmpty = Boolean(payload.force_empty);
+
+  // 1) Tab "Bot So Lenh"
+  let orderSheet = ss.getSheetByName(BOT_ORDERS_TAB);
+  let createdOrders = false;
+  if (!orderSheet) {
+    orderSheet = ss.insertSheet(BOT_ORDERS_TAB);
+    createdOrders = true;
+  }
+
+  // Guard: never wipe existing historical orders if a fresh container pushes 0 orders by mistake.
+  if (orders.length === 0 && !forceEmpty && orderSheet.getLastRow() >= 4) {
+    const existingIds = orderSheet.getRange(4, 1, orderSheet.getLastRow() - 3, 1).getValues();
+    let existingCount = 0;
+    for (let i = 0; i < existingIds.length; i++) {
+      const n = Number(existingIds[i][0]);
+      if (!isNaN(n) && n > 0) existingCount++;
+    }
+    if (existingCount > 0) {
+      return jsonOut_({
+        ok: true,
+        skipped_empty_overwrite: true,
+        existing_orders: existingCount,
+        synced_at: syncedAt,
+      });
+    }
+  }
+
+  const orderHeaders = [
+    "ID",
+    "Thời gian",
+    "Mã",
+    "Khung",
+    "Chiều",
+    "Chiến lược",
+    "Trạng thái",
+    "Entry",
+    "SL",
+    "TP1",
+    "TP2",
+    "Vốn ($)",
+    "Giá chốt",
+    "PnL ($)",
+    "TP1 Hit",
+    "Partial PnL ($)",
+    "Tự động",
+    "Ghi chú",
+    "SheetRow",
+  ];
+  const oCols = orderHeaders.length;
+  if (orderSheet.getMaxColumns() < oCols) {
+    orderSheet.insertColumnsAfter(orderSheet.getMaxColumns(), oCols - orderSheet.getMaxColumns());
+  }
+
+  let openCount = 0;
+  let closedCount = 0;
+  for (let i = 0; i < orders.length; i++) {
+    const st = String(orders[i].status || "");
+    if (st === "Đang mở" || st === "Chờ khớp") openCount++;
+    else if (st === "Chốt lời" || st === "Cắt lỗ" || st === "Đóng tay") closedCount++;
+  }
+
+  const orderRows = [];
+  const row1 = new Array(oCols).fill("");
+  row1[0] = "SỔ LỆNH BOT TỰ ĐỘNG (ĐỒNG BỘ 2 CHIỀU RENDER ⇄ GOOGLE SHEET)";
+  row1[11] = "Cập nhật: " + syncedAt + " GMT+7";
+  orderRows.push(row1);
+
+  const row2 = new Array(oCols).fill("");
+  row2[0] =
+    "Tổng lệnh: " +
+    orders.length +
+    " | Đang mở/Chờ: " +
+    openCount +
+    " | Đã đóng: " +
+    closedCount +
+    " | Win Rate: " +
+    Number(perf.win_rate_pct || 0).toFixed(1) +
+    "% | Tổng PnL: $" +
+    Number(perf.net_pnl_usd || 0).toFixed(2);
+  orderRows.push(row2);
+  orderRows.push(orderHeaders);
+
+  for (let i = 0; i < orders.length; i++) {
+    const o = orders[i];
+    orderRows.push([
+      toCellNum_(o.id),
+      String(o.order_time || ""),
+      String(o.symbol || ""),
+      String(o.timeframe || ""),
+      String(o.direction || ""),
+      String(o.strategy || "MANUAL"),
+      String(o.status || ""),
+      toCellNum_(o.entry),
+      toCellNum_(o.sl),
+      toCellNum_(o.tp1),
+      toCellNum_(o.tp2),
+      toCellNum_(o.capital_usd),
+      toCellNum_(o.exit_price),
+      toCellNum_(o.pnl_usd),
+      Number(o.tp1_hit ? 1 : 0),
+      toCellNum_(o.realized_partial_pnl || 0),
+      Number(o.is_auto ? 1 : 0),
+      String(o.note || ""),
+      toCellNum_(o.sheet_row_num),
+    ]);
+  }
+
+  orderSheet.clearContents();
+  orderSheet.getRange(1, 1, orderRows.length, oCols).setValues(orderRows);
+  orderSheet.setTabColor(TAB_COLORS.bot_orders);
+  orderSheet.setFrozenRows(3);
+  if (createdOrders) {
+    orderSheet.getRange(1, 1, 1, oCols).setFontWeight("bold").setBackground("#E8F5E9");
+    orderSheet.getRange(2, 1, 1, oCols).setFontStyle("italic").setBackground("#F8FAF9");
+  }
+  styleHeaderRow_(orderSheet, 3, oCols, "#1C293D");
+  if (orders.length > 0) {
+    orderSheet.getRange(4, 2, orders.length, 1).setNumberFormat("@");
+    orderSheet.getRange(4, 8, orders.length, 7).setNumberFormat("#,##0.##");
+    orderSheet.getRange(4, 16, orders.length, 1).setNumberFormat("#,##0.00");
+  }
+
+  // 2) Tab "Bot Hieu Suat 5 PP"
+  let statsSheet = ss.getSheetByName(BOT_STATS_TAB);
+  if (!statsSheet) {
+    statsSheet = ss.insertSheet(BOT_STATS_TAB);
+  }
+
+  const statsRows = [];
+  const sCols = 13;
+  const padRow = function (arr) {
+    const out = arr.slice();
+    while (out.length < sCols) out.push("");
+    return out;
+  };
+
+  statsRows.push(
+    padRow([
+      "BẢNG THỐNG KÊ & XẾP HẠNG HIỆU SUẤT 5 PHƯƠNG THỨC GIAO DỊCH",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "Cập nhật: " + syncedAt + " GMT+7",
+    ])
+  );
+  statsRows.push(
+    padRow([
+      "Tổng lệnh đóng",
+      "Thắng",
+      "Thua",
+      "Đang mở",
+      "Win Rate (%)",
+      "Tổng PnL ($)",
+      "Profit Factor",
+      "Expectancy ($)",
+      "Cách thức tốt nhất",
+    ])
+  );
+  statsRows.push(
+    padRow([
+      toCellNum_(perf.closed_orders || 0),
+      toCellNum_(perf.wins || 0),
+      toCellNum_(perf.losses || 0),
+      toCellNum_(perf.open_orders || 0),
+      toCellNum_(perf.win_rate_pct || 0),
+      toCellNum_(perf.net_pnl_usd || 0),
+      toCellNum_(perf.profit_factor || 0),
+      toCellNum_(perf.expectancy_usd || 0),
+      String(perf.best_strategy || "Đang thu thập"),
+    ])
+  );
+  statsRows.push(padRow([]));
+
+  const stratHeaderRowIdx = statsRows.length + 1;
+  statsRows.push(
+    padRow([
+      "Mã CL",
+      "Phương thức",
+      "Tổng lệnh",
+      "Đang mở",
+      "Chờ khớp",
+      "Đã đóng",
+      "Thắng",
+      "Thua",
+      "Win Rate (%)",
+      "Profit Factor",
+      "Expectancy ($)",
+      "PnL ròng ($)",
+      "Ghi chú",
+    ])
+  );
+
+  const byStrategy = Array.isArray(perf.by_strategy) ? perf.by_strategy : [];
+  for (let i = 0; i < byStrategy.length; i++) {
+    const r = byStrategy[i];
+    const isBest = perf.best_strategy && r.strategy === perf.best_strategy;
+    statsRows.push(
+      padRow([
+        String(r.strategy || ""),
+        String(r.label || ""),
+        toCellNum_(r.total_orders || 0),
+        toCellNum_(r.open_orders || 0),
+        toCellNum_(r.pending_orders || 0),
+        toCellNum_(r.closed_orders || 0),
+        toCellNum_(r.wins || 0),
+        toCellNum_(r.losses || 0),
+        toCellNum_(r.win_rate_pct || 0),
+        toCellNum_(r.profit_factor || 0),
+        toCellNum_(r.expectancy_usd || 0),
+        toCellNum_(r.net_pnl_usd || 0),
+        isBest ? "TOP 1" : "",
+      ])
+    );
+  }
+
+  statsRows.push(padRow([]));
+  const symHeaderRowIdx = statsRows.length + 1;
+  statsRows.push(padRow(["HIỆU SUẤT THEO MÃ", "Đã đóng", "Thắng", "Thua", "Win Rate (%)", "PnL ròng ($)"]));
+  const byAsset = Array.isArray(perf.by_asset) ? perf.by_asset : [];
+  for (let i = 0; i < byAsset.length; i++) {
+    const r = byAsset[i];
+    statsRows.push(
+      padRow([
+        String(r.symbol || ""),
+        toCellNum_(r.closed_orders || 0),
+        toCellNum_(r.wins || 0),
+        toCellNum_(r.losses || 0),
+        toCellNum_(r.win_rate_pct || 0),
+        toCellNum_(r.net_pnl_usd || 0),
+      ])
+    );
+  }
+
+  statsRows.push(padRow([]));
+  const evHeaderRowIdx = statsRows.length + 1;
+  statsRows.push(
+    padRow(["EXECUTION_EVENTS", "Thời gian", "Order ID", "Mã", "Loại", "Giá", "PnL ($)", "Chi tiết"])
+  );
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    statsRows.push(
+      padRow([
+        toCellNum_(ev.id),
+        String(ev.event_time || ""),
+        toCellNum_(ev.order_id),
+        String(ev.symbol || ""),
+        String(ev.event_type || ""),
+        toCellNum_(ev.price),
+        toCellNum_(ev.pnl_usd),
+        String(ev.detail || ""),
+      ])
+    );
+  }
+
+  statsRows.push(padRow([]));
+  const setHeaderRowIdx = statsRows.length + 1;
+  statsRows.push(padRow(["BOT_SETTINGS", "Value"]));
+  const settingKeys = Object.keys(settings);
+  for (let i = 0; i < settingKeys.length; i++) {
+    const k = settingKeys[i];
+    const rawVal = settings[k];
+    const strVal = typeof rawVal === "boolean" ? (rawVal ? "1" : "0") : String(rawVal === null || rawVal === undefined ? "" : rawVal);
+    statsRows.push(padRow([k, strVal]));
+  }
+
+  if (statsSheet.getMaxColumns() < sCols) {
+    statsSheet.insertColumnsAfter(statsSheet.getMaxColumns(), sCols - statsSheet.getMaxColumns());
+  }
+  statsSheet.clearContents();
+  statsSheet.getRange(1, 1, statsRows.length, sCols).setValues(statsRows);
+  statsSheet.setTabColor(TAB_COLORS.bot_stats);
+  statsSheet.setFrozenRows(stratHeaderRowIdx);
+  statsSheet.getRange(1, 1, 1, sCols).setFontWeight("bold").setBackground("#FFF8E1");
+  styleHeaderRow_(statsSheet, 2, 9, "#37474F");
+  styleHeaderRow_(statsSheet, stratHeaderRowIdx, sCols, "#1C293D");
+  styleHeaderRow_(statsSheet, symHeaderRowIdx, 6, "#263238");
+  styleHeaderRow_(statsSheet, evHeaderRowIdx, 8, "#263238");
+  styleHeaderRow_(statsSheet, setHeaderRowIdx, 2, "#263238");
+
+  SpreadsheetApp.flush();
+  return jsonOut_({
+    ok: true,
+    synced_orders: orders.length,
+    synced_events: events.length,
+    updated_tabs: [BOT_ORDERS_TAB, BOT_STATS_TAB],
+    synced_at: syncedAt,
+  });
+}
+
+function handleLoadBotState_(ss) {
+  const tz = ss.getSpreadsheetTimeZone() || "Asia/Bangkok";
+  const orders = [];
+  const orderSheet = ss.getSheetByName(BOT_ORDERS_TAB);
+  if (orderSheet && orderSheet.getLastRow() >= 4) {
+    const lastRow = orderSheet.getLastRow();
+    const numCols = Math.min(19, orderSheet.getLastColumn());
+    const raw = orderSheet.getRange(4, 1, lastRow - 3, numCols).getValues();
+    for (let i = 0; i < raw.length; i++) {
+      const r = raw[i];
+      const sym = String(r[2] || "").trim().toUpperCase();
+      const entry = parseNum_(r[7]);
+      const sl = parseNum_(r[8]);
+      if (!sym || isNaN(entry) || entry <= 0 || isNaN(sl) || sl <= 0) continue;
+      const ot = r[1] instanceof Date ? Utilities.formatDate(r[1], tz, "yyyy-MM-dd HH:mm") : String(r[1] || "").trim();
+      const optNum = function (v) {
+        const n = parseNum_(v);
+        return isNaN(n) ? null : n;
+      };
+      orders.push({
+        id: optNum(r[0]),
+        order_time: ot,
+        symbol: sym,
+        timeframe: String(r[3] || "4H").trim(),
+        direction: String(r[4] || "Long").trim(),
+        strategy: String(r[5] || "MANUAL").trim(),
+        status: String(r[6] || "Đang mở").trim(),
+        entry: entry,
+        sl: sl,
+        tp1: optNum(r[9]),
+        tp2: optNum(r[10]),
+        capital_usd: optNum(r[11]),
+        exit_price: optNum(r[12]),
+        pnl_usd: optNum(r[13]),
+        tp1_hit: Number(r[14]) ? 1 : 0,
+        realized_partial_pnl: optNum(r[15]) || 0.0,
+        is_auto: Number(r[16]) ? 1 : 0,
+        note: String(r[17] || "").trim(),
+        sheet_row_num: optNum(r[18]),
+      });
+    }
+  }
+
+  const settings = {};
+  const executionEvents = [];
+  const statsSheet = ss.getSheetByName(BOT_STATS_TAB);
+  if (statsSheet && statsSheet.getLastRow() >= 1) {
+    const rawStats = statsSheet.getRange(1, 1, statsSheet.getLastRow(), Math.min(8, statsSheet.getLastColumn())).getValues();
+    let mode = "";
+    for (let i = 0; i < rawStats.length; i++) {
+      const r = rawStats[i];
+      const c0 = String(r[0] || "").trim();
+      if (c0 === "EXECUTION_EVENTS") {
+        mode = "events";
+        continue;
+      }
+      if (c0 === "BOT_SETTINGS") {
+        mode = "settings";
+        continue;
+      }
+      if (!c0) {
+        mode = "";
+        continue;
+      }
+      if (mode === "events") {
+        const evTime = r[1] instanceof Date ? Utilities.formatDate(r[1], tz, "yyyy-MM-dd HH:mm:ss") : String(r[1] || "").trim();
+        const price = parseNum_(r[5]);
+        const pnl = parseNum_(r[6]);
+        executionEvents.push({
+          id: isNaN(parseNum_(r[0])) ? null : Number(r[0]),
+          event_time: evTime,
+          order_id: isNaN(parseNum_(r[2])) ? 0 : Number(r[2]),
+          symbol: String(r[3] || "").trim(),
+          event_type: String(r[4] || "").trim(),
+          price: isNaN(price) ? 0.0 : price,
+          pnl_usd: isNaN(pnl) ? null : pnl,
+          detail: String(r[7] || "").trim(),
+        });
+      } else if (mode === "settings") {
+        settings[c0] = String(r[1] === null || r[1] === undefined ? "" : r[1]).trim();
+      }
+    }
+  }
+
+  return jsonOut_({
+    ok: true,
+    orders: orders,
+    settings: settings,
+    execution_events: executionEvents,
+  });
 }
 
 // =========================================================================

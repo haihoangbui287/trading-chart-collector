@@ -6,6 +6,7 @@ import os
 import sqlite3
 import threading
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
@@ -889,3 +890,192 @@ class OrdersStore:
             conn.commit()
         detail = f"Auto Soft SL tại {live_price:.{dec}f} ({reason}) | PnL: ${total_pnl:+.2f}"
         return self.record_execution_event(order_id, sym, "AUTO_SOFT_SL", live_price, total_pnl, detail)
+
+    def export_state(self) -> dict[str, Any]:
+        """Export full SQLite order state + performance + settings for Google Sheets backup."""
+        with self._lock, self._connect() as conn:
+            orders = [dict(r) for r in conn.execute("SELECT * FROM orders ORDER BY id ASC").fetchall()]
+            events = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM execution_events ORDER BY id DESC LIMIT 25").fetchall()
+            ]
+        return {
+            "orders": orders,
+            "settings": self.get_settings(),
+            "execution_events": events,
+            "performance": asdict(self.summarize_performance()),
+        }
+
+    def restore_state(
+        self,
+        orders: list[dict[str, Any]],
+        settings: dict[str, Any] | None = None,
+        execution_events: list[dict[str, Any]] | None = None,
+        only_if_empty: bool = True,
+    ) -> dict[str, int]:
+        """Restore persisted orders, settings, and execution events from Google Sheets."""
+        restored_orders = 0
+        restored_events = 0
+        restored_settings = 0
+
+        with self._lock, self._connect() as conn:
+            existing_count = int(conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0])
+            if only_if_empty and existing_count > 0:
+                return {"restored_orders": 0, "restored_events": 0, "restored_settings": 0}
+
+            existing_keys: set[tuple[str, str, str, float]] = set()
+            if existing_count > 0:
+                for row in conn.execute("SELECT order_time, symbol, direction, entry FROM orders").fetchall():
+                    existing_keys.add(
+                        (str(row["order_time"]), str(row["symbol"]).upper(), str(row["direction"]), round(float(row["entry"]), 4))
+                    )
+
+            for raw in orders or []:
+                sym = str(raw.get("symbol") or "").strip().upper()
+                try:
+                    entry = float(raw.get("entry") or 0)
+                    sl = float(raw.get("sl") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if not sym or entry <= 0 or sl <= 0:
+                    continue
+
+                order_time = str(raw.get("order_time") or "").strip()
+                direction = str(raw.get("direction") or "Long").strip()
+                dedup_key = (order_time, sym, direction, round(entry, 4))
+                if existing_count > 0 and dedup_key in existing_keys:
+                    continue
+
+                status = str(raw.get("status") or "Đang mở").strip()
+                if status not in VALID_STATUSES:
+                    status = "Đang mở"
+                timeframe = str(raw.get("timeframe") or "4H").strip()
+                note = str(raw.get("note") or "").strip()
+                is_auto = 1 if raw.get("is_auto") else 0
+                strategy = normalize_strategy_code(raw.get("strategy"), direction, note, bool(is_auto))
+                tp1 = float(raw["tp1"]) if raw.get("tp1") not in (None, "") else None
+                tp2 = float(raw["tp2"]) if raw.get("tp2") not in (None, "") else None
+                capital = float(raw["capital_usd"]) if raw.get("capital_usd") not in (None, "") else None
+                exit_price = float(raw["exit_price"]) if raw.get("exit_price") not in (None, "") else None
+                pnl_usd = float(raw["pnl_usd"]) if raw.get("pnl_usd") not in (None, "") else None
+                tp1_hit = 1 if raw.get("tp1_hit") else 0
+                partial_pnl = float(raw.get("realized_partial_pnl") or 0.0)
+                sheet_row_num = int(raw["sheet_row_num"]) if raw.get("sheet_row_num") not in (None, "") else None
+                raw_id = raw.get("id")
+                order_id = int(raw_id) if (existing_count == 0 and raw_id not in (None, "")) else None
+
+                if order_id is not None and order_id > 0:
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO orders (
+                            id, order_time, symbol, timeframe, direction, status,
+                            entry, sl, tp1, tp2, capital_usd, exit_price, pnl_usd,
+                            note, sheet_row_num, tp1_hit, realized_partial_pnl, is_auto, strategy
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            order_id,
+                            order_time,
+                            sym,
+                            timeframe,
+                            direction,
+                            status,
+                            entry,
+                            sl,
+                            tp1,
+                            tp2,
+                            capital,
+                            exit_price,
+                            pnl_usd,
+                            note,
+                            sheet_row_num,
+                            tp1_hit,
+                            partial_pnl,
+                            is_auto,
+                            strategy,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO orders (
+                            order_time, symbol, timeframe, direction, status,
+                            entry, sl, tp1, tp2, capital_usd, exit_price, pnl_usd,
+                            note, sheet_row_num, tp1_hit, realized_partial_pnl, is_auto, strategy
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            order_time,
+                            sym,
+                            timeframe,
+                            direction,
+                            status,
+                            entry,
+                            sl,
+                            tp1,
+                            tp2,
+                            capital,
+                            exit_price,
+                            pnl_usd,
+                            note,
+                            sheet_row_num,
+                            tp1_hit,
+                            partial_pnl,
+                            is_auto,
+                            strategy,
+                        ),
+                    )
+                existing_keys.add(dedup_key)
+                restored_orders += 1
+
+            # Restore settings only when database was empty (fresh Render boot)
+            if settings and existing_count == 0:
+                valid_keys = {
+                    "auto_execute",
+                    "auto_signal_bot",
+                    "auto_short_bot",
+                    "auto_five_strategies",
+                    "auto_trail_pending",
+                    "auto_soft_sl",
+                    "circuit_breaker_reset_at",
+                    "max_open_positions",
+                }
+                for k, v in settings.items():
+                    if k not in valid_keys:
+                        continue
+                    str_v = "1" if v is True else ("0" if v is False else str(v if v is not None else ""))
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, str_v))
+                    restored_settings += 1
+
+            # Restore execution events when empty
+            existing_ev_count = int(conn.execute("SELECT COUNT(*) FROM execution_events").fetchone()[0])
+            if execution_events and existing_ev_count == 0:
+                for ev in reversed(list(execution_events)):
+                    ev_time = str(ev.get("event_time") or "").strip()
+                    sym = str(ev.get("symbol") or "").strip()
+                    ev_type = str(ev.get("event_type") or "").strip()
+                    if not ev_time or not sym or not ev_type:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO execution_events (event_time, order_id, symbol, event_type, price, pnl_usd, detail)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            ev_time,
+                            int(ev.get("order_id") or 0),
+                            sym,
+                            ev_type,
+                            float(ev.get("price") or 0.0),
+                            float(ev["pnl_usd"]) if ev.get("pnl_usd") not in (None, "") else None,
+                            str(ev.get("detail") or ""),
+                        ),
+                    )
+                    restored_events += 1
+
+            conn.commit()
+        return {
+            "restored_orders": restored_orders,
+            "restored_events": restored_events,
+            "restored_settings": restored_settings,
+        }

@@ -157,6 +157,7 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
                         "settings": payload["settings"],
                         "portfolio_heat": payload["portfolio_heat"],
                         "bot_insight": payload["bot_insight"],
+                        "sheet_sync": payload.get("sheet_sync"),
                         "refresh_in_progress": payload["refresh_in_progress"],
                     }
                     yield f"event: tick\ndata: {json.dumps(light, ensure_ascii=False)}\n\n"
@@ -198,6 +199,7 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
             state_service._process_auto_trades()
         if updated.get("auto_signal_bot") or updated.get("auto_short_bot") or updated.get("auto_five_strategies"):
             state_service._evaluate_auto_signals()
+        state_service.mark_sheet_dirty()
         return {"ok": True, "settings": updated}
 
     @app.post("/api/orders/process-auto")
@@ -207,15 +209,16 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
         return {"ok": True, "executions": exec_events, "signals": sig_events}
 
     @app.post("/api/orders")
-    async def create_order(body: OrderCreateRequest) -> dict[str, Any]:
+    def create_order(body: OrderCreateRequest) -> dict[str, Any]:
         try:
             created = state_service.orders_store.create_order(body.model_dump())
+            state_service.mark_sheet_dirty()
             return {"ok": True, "order": created}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
     @app.patch("/api/orders/{order_id}")
-    async def update_order(order_id: int, body: OrderUpdateRequest) -> dict[str, Any]:
+    def update_order(order_id: int, body: OrderUpdateRequest) -> dict[str, Any]:
         updates = {k: v for k, v in body.model_dump().items() if v is not None}
         try:
             updated = state_service.orders_store.update_order(order_id, updates)
@@ -223,29 +226,52 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
             raise HTTPException(status_code=400, detail=str(exc))
         if not updated:
             raise HTTPException(status_code=404, detail="Không tìm thấy lệnh.")
+        state_service.mark_sheet_dirty()
         return {"ok": True, "order": updated}
 
     @app.delete("/api/orders/{order_id}")
-    async def delete_order(order_id: int) -> dict[str, Any]:
+    def delete_order(order_id: int) -> dict[str, Any]:
         deleted = state_service.orders_store.delete_order(order_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Không tìm thấy lệnh.")
+        state_service.mark_sheet_dirty()
         return {"ok": True}
 
-    @app.post("/api/orders/sync-sheet")
-    async def sync_orders_from_sheet() -> dict[str, Any]:
-        if not os.getenv("APPS_SCRIPT_WEBHOOK_URL", "").strip():
+    @app.post("/api/orders/sync-sheet-push")
+    def sync_orders_to_sheet() -> dict[str, Any]:
+        if not AppsScriptWebhookClient.is_configured():
             raise HTTPException(
                 status_code=400,
-                detail="Chưa cấu hình APPS_SCRIPT_WEBHOOK_URL và APPS_SCRIPT_SECRET trong file .env.",
+                detail="Chưa cấu hình APPS_SCRIPT_WEBHOOK_URL và APPS_SCRIPT_SECRET trong biến môi trường.",
+            )
+        res = state_service.sync_bot_state_to_sheet(force_empty=False)
+        if not res.get("ok"):
+            raise HTTPException(status_code=502, detail=f"Không đẩy được lên Google Sheet: {res.get('error')}")
+        return res
+
+    @app.post("/api/orders/sync-sheet")
+    def sync_orders_from_sheet() -> dict[str, Any]:
+        if not AppsScriptWebhookClient.is_configured():
+            raise HTTPException(
+                status_code=400,
+                detail="Chưa cấu hình APPS_SCRIPT_WEBHOOK_URL và APPS_SCRIPT_SECRET trong biến môi trường.",
             )
         try:
+            restored = state_service.restore_bot_state_from_sheet(only_if_empty=False)
             client = AppsScriptWebhookClient()
             rows = client.read_journal_rows(state_service.config.journal_sheet_name)
-            count = state_service.orders_store.import_from_sheet_rows(rows)
-            return {"ok": True, "imported": count, "total_sheet_rows": len(rows)}
+            imported_journal = state_service.orders_store.import_from_sheet_rows(rows)
+            pushed = state_service.sync_bot_state_to_sheet(force_empty=False)
+            return {
+                "ok": True,
+                "restored_orders": restored.get("restored_orders", 0),
+                "imported": imported_journal + restored.get("restored_orders", 0),
+                "total_sheet_rows": len(rows),
+                "pushed_orders": pushed.get("synced_orders", 0),
+                "synced_at": pushed.get("synced_at", ""),
+            }
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Không đọc được Google Sheet: {exc}")
+            raise HTTPException(status_code=502, detail=f"Không đồng bộ được Google Sheet: {exc}")
 
     @app.post("/api/telegram/test")
     async def telegram_test(body: TelegramTestRequest | None = None) -> dict[str, Any]:

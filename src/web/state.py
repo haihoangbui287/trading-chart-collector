@@ -31,6 +31,7 @@ from src.models import (
     ShortTimeframeSummary,
     TimeframeSnapshot,
 )
+from src.sheets.webhook_client import AppsScriptWebhookClient
 from src.telegram.bot import (
     AlertDeduplicator,
     TelegramBotPoller,
@@ -185,13 +186,22 @@ class MarketStateService:
         self.enable_background = enable_background
         self.fast_interval_sec = max(5, int(os.getenv("FAST_PRICE_INTERVAL_SEC", "10")))
         self.analysis_interval_sec = max(60, int(os.getenv("ANALYSIS_INTERVAL_SEC", "300")))
+        self.sheet_sync_interval_sec = max(60, int(os.getenv("SHEET_SYNC_INTERVAL_SEC", "600")))
 
         self._lock = threading.RLock()
+        self._sheet_sync_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._analysis_thread: threading.Thread | None = None
         self._price_thread: threading.Thread | None = None
+        self._sheet_sync_thread: threading.Thread | None = None
         self._refresh_in_progress = False
         self._version = 0
+        self._sheet_dirty = False
+        self._last_sheet_sync_ts = 0.0
+        self.sheet_last_sync_at: str = ""
+        self.sheet_last_restore_at: str = ""
+        self.sheet_last_synced_count: int = 0
+        self.sheet_last_error: str = ""
 
         self.updated_at_local: str = ""
         self.price_updated_at_local: str = ""
@@ -264,10 +274,23 @@ class MarketStateService:
         if not self.enable_background:
             return
         self._stop_event.clear()
+        if AppsScriptWebhookClient.is_configured():
+            try:
+                res = self.restore_bot_state_from_sheet(only_if_empty=True, timeout=15.0)
+                if res.get("restored_orders", 0) > 0:
+                    logger.info(
+                        "Restored %d orders, %d events from Google Sheet on startup.",
+                        res.get("restored_orders", 0),
+                        res.get("restored_events", 0),
+                    )
+            except Exception as exc:
+                logger.warning("Startup Google Sheet restore skipped: %s", exc)
         self._analysis_thread = threading.Thread(target=self._analysis_loop, name="analysis-loop", daemon=True)
         self._price_thread = threading.Thread(target=self._price_loop, name="fast-price-loop", daemon=True)
+        self._sheet_sync_thread = threading.Thread(target=self._sheet_sync_loop, name="sheet-sync-loop", daemon=True)
         self._analysis_thread.start()
         self._price_thread.start()
+        self._sheet_sync_thread.start()
         self.bot_poller.start()
 
     def stop(self) -> None:
@@ -426,6 +449,7 @@ class MarketStateService:
             self._process_auto_trades()
             self._evaluate_auto_signals()
             self._evaluate_and_dispatch_alerts()
+            self.mark_sheet_dirty()
             logger.info("Web full refresh complete (%d/%d assets, %d errors)", len(summaries), len(self.config.assets), len(errors))
             gc.collect()
             return {"started": True, "updated_at": updated_at, "assets_ok": len(summaries), "errors": errors}
@@ -483,6 +507,98 @@ class MarketStateService:
         except Exception as exc:
             logger.warning("Failed sending Telegram execution event: %s", exc)
 
+    def get_sheet_sync_status(self) -> dict[str, Any]:
+        return {
+            "configured": AppsScriptWebhookClient.is_configured(),
+            "interval_sec": self.sheet_sync_interval_sec,
+            "last_sync_at": self.sheet_last_sync_at,
+            "last_restore_at": self.sheet_last_restore_at,
+            "last_synced_count": self.sheet_last_synced_count,
+            "last_error": self.sheet_last_error,
+            "dirty": self._sheet_dirty,
+        }
+
+    def mark_sheet_dirty(self) -> None:
+        self._sheet_dirty = True
+
+    def restore_bot_state_from_sheet(self, only_if_empty: bool = True, timeout: float = 25.0) -> dict[str, Any]:
+        """Restore saved Bot orders, settings, and events from Google Sheet tabs."""
+        if not AppsScriptWebhookClient.is_configured():
+            return {"ok": False, "configured": False, "restored_orders": 0}
+        with self._sheet_sync_lock:
+            try:
+                client = AppsScriptWebhookClient(timeout=timeout, max_attempts=2, retry_delay_sec=3.0)
+                data = client.load_bot_state()
+                res = self.orders_store.restore_state(
+                    orders=list(data.get("orders") or []),
+                    settings=data.get("settings") or None,
+                    execution_events=list(data.get("execution_events") or []),
+                    only_if_empty=only_if_empty,
+                )
+                self.sheet_last_restore_at = self._now_local_str()
+                self.sheet_last_error = ""
+                if res.get("restored_orders", 0) > 0:
+                    with self._lock:
+                        self._version += 1
+                return {"ok": True, "configured": True, **res}
+            except Exception as exc:
+                self.sheet_last_error = str(exc)
+                logger.warning("Failed restoring bot state from Google Sheet: %s", exc)
+                return {"ok": False, "configured": True, "error": str(exc), "restored_orders": 0}
+
+    def sync_bot_state_to_sheet(self, force_empty: bool = False, timeout: float = 35.0) -> dict[str, Any]:
+        """Push full Bot order journal + 5-strategy leaderboard to Google Sheet."""
+        if not AppsScriptWebhookClient.is_configured():
+            return {"ok": False, "configured": False, "error": "Chưa cấu hình APPS_SCRIPT_WEBHOOK_URL / APPS_SCRIPT_SECRET."}
+        with self._sheet_sync_lock:
+            try:
+                exported = self.orders_store.export_state()
+                now_str = self._now_local_str()
+                client = AppsScriptWebhookClient(timeout=timeout, max_attempts=2, retry_delay_sec=4.0)
+                res = client.sync_bot_state(
+                    orders=exported["orders"],
+                    performance=exported["performance"],
+                    settings=exported["settings"],
+                    execution_events=exported["execution_events"],
+                    updated_at_local=now_str,
+                    force_empty=force_empty,
+                )
+                self._sheet_dirty = False
+                self._last_sheet_sync_ts = time.time()
+                self.sheet_last_sync_at = now_str
+                self.sheet_last_synced_count = len(exported["orders"])
+                self.sheet_last_error = ""
+                with self._lock:
+                    self._version += 1
+                logger.info(
+                    "Synced bot state to Google Sheet (%d orders, skipped_empty=%s)",
+                    len(exported["orders"]),
+                    bool(res.get("skipped_empty_overwrite")),
+                )
+                return {
+                    "ok": True,
+                    "configured": True,
+                    "synced_orders": len(exported["orders"]),
+                    "synced_at": now_str,
+                    "skipped_empty_overwrite": bool(res.get("skipped_empty_overwrite")),
+                }
+            except Exception as exc:
+                self.sheet_last_error = str(exc)
+                logger.warning("Failed syncing bot state to Google Sheet: %s", exc)
+                return {"ok": False, "configured": True, "error": str(exc)}
+
+    def _sheet_sync_loop(self) -> None:
+        self._stop_event.wait(20.0)
+        while not self._stop_event.is_set():
+            try:
+                if AppsScriptWebhookClient.is_configured():
+                    elapsed = time.time() - self._last_sheet_sync_ts
+                    if (self._sheet_dirty and elapsed >= 8.0) or (elapsed >= self.sheet_sync_interval_sec):
+                        self.sync_bot_state_to_sheet(force_empty=False)
+            except Exception as exc:
+                logger.debug("Sheet sync loop error: %s", exc)
+            self._stop_event.wait(15.0)
+
     def get_health_payload(self) -> dict[str, Any]:
         """Lock-free, zero-allocation health status so cloud liveness probes never time out."""
         return {
@@ -493,6 +609,7 @@ class MarketStateService:
             "price_updated_at_local": self.price_updated_at_local,
             "telegram_configured": self.telegram.is_configured,
             "refresh_in_progress": self._refresh_in_progress,
+            "sheet_sync": self.get_sheet_sync_status(),
         }
 
     def _get_tf_maps_copy(self) -> dict[str, dict[str, Any]]:
@@ -565,6 +682,7 @@ class MarketStateService:
         if events:
             with self._lock:
                 self._version += 1
+            self.mark_sheet_dirty()
             for ev in events:
                 logger.info("Auto-execution event: %s", ev)
                 self._notify_execution_event(ev)
@@ -887,6 +1005,7 @@ class MarketStateService:
         if created_events:
             with self._lock:
                 self._version += 1
+            self.mark_sheet_dirty()
         return created_events
 
     def _compute_bot_insight_locked(self) -> dict[str, Any]:
@@ -1093,6 +1212,7 @@ class MarketStateService:
                     "last_error": self.bot_poller.last_error,
                     "recent_alerts": list(self.last_telegram_alerts[:5]),
                 },
+                "sheet_sync": self.get_sheet_sync_status(),
                 "errors": list(self.errors),
             }
 

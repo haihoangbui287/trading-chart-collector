@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -479,6 +479,73 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertIn("THỐNG KÊ HIỆU SUẤT 5 PHƯƠNG THỨC", txt)
             self.assertIn("TỐT NHẤT", txt)
             self.assertIn("SFP", txt)
+
+    def test_orders_export_restore_and_sheet_sync_api(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            st1 = OrdersStore(db_path=Path(tmp) / "src.db")
+            st1.update_settings({"auto_five_strategies": True, "max_open_positions": 5})
+            o1 = st1.create_order(
+                {
+                    "order_time": "2026-12-10 09:00",
+                    "symbol": "GS",
+                    "timeframe": "4H",
+                    "direction": "Short / [PULLBACK]",
+                    "status": "Đang mở",
+                    "entry": 820.0,
+                    "sl": 850.0,
+                    "tp1": 790.0,
+                    "tp2": 745.0,
+                    "capital_usd": 1366.0,
+                    "strategy": "PULLBACK",
+                    "is_auto": True,
+                }
+            )
+            st1.record_execution_event(o1["id"], "GS", "AUTO_SIGNAL_FIVE", 820.0, None, "Test open")
+            exported = st1.export_state()
+            self.assertEqual(len(exported["orders"]), 1)
+            self.assertEqual(exported["orders"][0]["strategy"], "PULLBACK")
+            self.assertEqual(len(exported["execution_events"]), 1)
+
+            # Restore into a fresh empty DB (simulates Render ephemeral disk restart)
+            st2 = OrdersStore(db_path=Path(tmp) / "restored.db")
+            res = st2.restore_state(
+                orders=exported["orders"],
+                settings=exported["settings"],
+                execution_events=exported["execution_events"],
+                only_if_empty=True,
+            )
+            self.assertEqual(res["restored_orders"], 1)
+            self.assertEqual(res["restored_events"], 1)
+            restored_orders = st2.list_orders()
+            self.assertEqual(len(restored_orders), 1)
+            self.assertEqual(restored_orders[0]["id"], o1["id"])
+            self.assertEqual(restored_orders[0]["strategy"], "PULLBACK")
+
+            # only_if_empty=True must not duplicate or overwrite existing orders
+            res_again = st2.restore_state(orders=exported["orders"], only_if_empty=True)
+            self.assertEqual(res_again["restored_orders"], 0)
+
+            # Test MarketStateService sync push endpoint with mocked webhook
+            svc = MarketStateService(orders_store=st2, enable_background=False)
+            app = create_app(service=svc, enable_background=False)
+            client_http = TestClient(app)
+            with patch.dict(
+                "os.environ",
+                {"APPS_SCRIPT_WEBHOOK_URL": "https://script.google.com/macros/s/demo/exec", "APPS_SCRIPT_SECRET": "sec"},
+            ):
+                with patch("src.web.state.AppsScriptWebhookClient.sync_bot_state") as mock_sync:
+                    mock_sync.return_value = {"ok": True, "synced_orders": 1, "updated_tabs": ["Bot So Lenh", "Bot Hieu Suat 5 PP"]}
+                    resp = client_http.post("/api/orders/sync-sheet-push")
+                    self.assertEqual(resp.status_code, 200)
+                    body = resp.json()
+                    self.assertTrue(body["ok"])
+                    self.assertEqual(body["synced_orders"], 1)
+                    mock_sync.assert_called_once()
+
+                    h = client_http.get("/api/health").json()
+                    self.assertTrue(h["sheet_sync"]["configured"])
+                    self.assertEqual(h["sheet_sync"]["last_synced_count"], 1)
+                    self.assertNotEqual(h["sheet_sync"]["last_sync_at"], "")
 
 
 if __name__ == "__main__":

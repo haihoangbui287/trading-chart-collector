@@ -35,6 +35,13 @@ class AppsScriptWebhookClient:
         if not self.secret:
             raise ValueError("Missing APPS_SCRIPT_SECRET")
 
+    @classmethod
+    def is_configured(cls) -> bool:
+        return bool(
+            os.getenv("APPS_SCRIPT_WEBHOOK_URL", "").strip()
+            and os.getenv("APPS_SCRIPT_SECRET", "").strip()
+        )
+
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
         payload = {"secret": self.secret, **body}
         last_err: Exception | None = None
@@ -98,3 +105,29 @@ class AppsScriptWebhookClient:
                 "matrix_price_updates": matrix_price_updates or [],
             }
         )
+
+    def sync_bot_state(
+        self,
+        orders: list[dict[str, Any]],
+        performance: dict[str, Any],
+        settings: dict[str, Any],
+        execution_events: list[dict[str, Any]],
+        updated_at_local: str,
+        force_empty: bool = False,
+    ) -> dict[str, Any]:
+        """Push Bot order journal, 5-strategy leaderboard, settings, and events to Google Sheets."""
+        return self._post(
+            {
+                "action": "sync_bot_state",
+                "orders": orders,
+                "performance": performance,
+                "settings": settings,
+                "execution_events": execution_events,
+                "updated_at_local": updated_at_local,
+                "force_empty": force_empty,
+            }
+        )
+
+    def load_bot_state(self) -> dict[str, Any]:
+        """Load persisted Bot orders, settings, and recent events from Google Sheets."""
+        return self._post({"action": "load_bot_state"})

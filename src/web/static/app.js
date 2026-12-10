@@ -701,6 +701,25 @@ function renderJournalTab() {
       : `<tr><td colspan="9" class="empty-cell">Chưa có thống kê phương thức.</td></tr>`;
   }
 
+  const syncBadge = $("sheet-sync-badge");
+  if (syncBadge) {
+    const ss = snap.sheet_sync || {};
+    const mins = Math.max(1, Math.round((ss.interval_sec || 600) / 60));
+    if (!ss.configured) {
+      syncBadge.className = "badge badge-amber";
+      syncBadge.textContent = "Google Sheet: Chưa cấu hình Webhook";
+    } else if (ss.last_error) {
+      syncBadge.className = "badge badge-bear";
+      syncBadge.textContent = `Google Sheet: Lỗi đồng bộ (${ss.last_error.slice(0, 48)})`;
+    } else if (ss.last_sync_at) {
+      syncBadge.className = "badge badge-bull";
+      syncBadge.textContent = `Google Sheet: Đã lưu lúc ${ss.last_sync_at.slice(11, 19) || ss.last_sync_at} (${ss.last_synced_count || 0} lệnh · tự động mỗi ${mins}p)`;
+    } else {
+      syncBadge.className = "badge badge-accent";
+      syncBadge.textContent = `Google Sheet: Bật tự động mỗi ${mins}p (đang chờ lượt lưu đầu)`;
+    }
+  }
+
   const tbody = $("journal-tbody");
   const orders = snap.all_orders || [];
   if (orders.length === 0) {
@@ -1225,6 +1244,7 @@ function connectSSE() {
         if (data.execution_events) state.snapshot.execution_events = data.execution_events;
         if (data.settings) state.snapshot.settings = data.settings;
         if (data.bot_insight) state.snapshot.bot_insight = data.bot_insight;
+        if (data.sheet_sync) state.snapshot.sheet_sync = data.sheet_sync;
         state.snapshot.portfolio_heat = data.portfolio_heat || state.snapshot.portfolio_heat;
         state.snapshot.price_updated_at_local = data.price_updated_at_local;
         renderOrdersAndHeat();
@@ -1557,15 +1577,40 @@ $("btn-close-modal").addEventListener("click", () => $("order-modal").close());
 $("btn-cancel-modal").addEventListener("click", () => $("order-modal").close());
 $("order-form").addEventListener("submit", saveOrderForm);
 
+if ($("btn-push-sheet")) {
+  $("btn-push-sheet").addEventListener("click", async () => {
+    const btn = $("btn-push-sheet");
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/orders/sync-sheet-push", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || "Không đẩy được lên Google Sheet.");
+        return;
+      }
+      showToast(`Đã đẩy ${data.synced_orders || 0} lệnh & bảng 5 phương thức lên Google Sheet.`);
+      await loadSnapshot();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
 $("btn-sync-sheet").addEventListener("click", async () => {
-  const res = await fetch("/api/orders/sync-sheet", { method: "POST" });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    showToast(data.detail || "Không đồng bộ được từ Google Sheet.");
-    return;
+  const btn = $("btn-sync-sheet");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/orders/sync-sheet", { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Không đồng bộ được với Google Sheet.");
+      return;
+    }
+    showToast(`Đồng bộ 2 chiều xong: nạp ${data.imported || 0} lệnh, lưu ${data.pushed_orders || 0} lệnh lên Google Sheet.`);
+    await loadSnapshot();
+  } finally {
+    btn.disabled = false;
   }
-  showToast(`Đã nhập ${data.imported} lệnh từ Google Sheet.`);
-  await loadSnapshot();
 });
 
 $("btn-tg-test").addEventListener("click", async () => {
