@@ -700,12 +700,32 @@ class MarketStateService:
         with self._trade_lock:
             return self._evaluate_auto_signals_locked()
 
+    def _is_data_fresh_for_auto_trade(self, max_age_min: float = 30.0) -> tuple[bool, str]:
+        """Reject auto-trading on stale chart snapshots (>30m old) to prevent phantom-price entries."""
+        raw_ts = (self.updated_at_local or "").strip()
+        if not raw_ts:
+            return False, "chưa có dữ liệu đồ thị mới"
+        try:
+            tz = ZoneInfo(self.config.timezone)
+            dt = datetime.strptime(raw_ts[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
+            age_min = (datetime.now(tz) - dt).total_seconds() / 60.0
+            if age_min > max_age_min:
+                return False, f"dữ liệu đồ thị đã cũ {age_min:.0f} phút (>{max_age_min:.0f}p)"
+            return True, ""
+        except Exception:
+            return False, f"không đọc được thời gian cập nhật ({raw_ts})"
+
     def _evaluate_auto_signals_locked(self) -> list[dict[str, Any]]:
         settings = self.orders_store.get_settings()
         run_4h = bool(settings.get("auto_signal_bot", False))
         run_short = bool(settings.get("auto_short_bot", False))
         run_five = bool(settings.get("auto_five_strategies", True))
         if not run_4h and not run_short and not run_five:
+            return []
+
+        fresh_ok, stale_reason = self._is_data_fresh_for_auto_trade(max_age_min=30.0)
+        if not fresh_ok:
+            logger.info("Skipping auto-signal scan (Stale Data Guard): %s", stale_reason)
             return []
 
         with self._lock:
@@ -765,6 +785,10 @@ class MarketStateService:
                 if st_code not in {"SFP", "MEAN_REV", "ORDERFLOW"} and ((not is_long and flt.block_short) or (is_long and flt.block_long_chase)):
                     continue
                 if open_risk + strat_risk > gov.max_heat_usd:
+                    continue
+                live_p = float(prices_copy.get(sym) or 0.0)
+                if live_p > 0 and abs(float(sig["entry"]) - live_p) / live_p > 0.015:
+                    logger.info("Skipping %s [%s] entry %.4f due to >1.5%% deviation from live %.4f", sym, st_code, float(sig["entry"]), live_p)
                     continue
                 dec = 0 if sym == "FPT" else 2
                 order = self.orders_store.create_order(

@@ -602,6 +602,45 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertNotIn("Từ chối kháng cự", warns[0]["reason"])
         self.assertIn("Xung lực tăng mạnh 15M", warns[0]["reason"])
 
+    def test_stale_data_guard_and_orderflow_extreme_trend_filter(self) -> None:
+        # 1. Stale data (>30 min old) must block all auto-signals
+        with tempfile.TemporaryDirectory() as tmp:
+            st = OrdersStore(db_path=Path(tmp) / "stale.db")
+            with patch("src.web.state.CACHE_PATH", Path(tmp) / "no_cache.json"):
+                svc = MarketStateService(orders_store=st, enable_background=False)
+            svc.telegram = TelegramNotifier(bot_token="", chat_id="")
+            svc.updated_at_local = "2026-12-09 22:12:14"
+            fresh_ok, reason = svc._is_data_fresh_for_auto_trade(max_age_min=30.0)
+            self.assertFalse(fresh_ok)
+            self.assertIn("cũ", reason)
+            self.assertEqual(svc._evaluate_auto_signals(), [])
+
+        # 2. Orderflow Long blocked when weighted_score <= -5.5 (STRONG SHORT), allowed at -3.0 with SL >= 2.5%
+        def _mk_sol(score: float) -> AssetSummary:
+            return AssetSummary(
+                symbol="SOL", name="Solana", category="crypto", currency="USD", current_price=60.86,
+                change_1h_pct=-0.5, change_1d_pct=-2.0, score_1m=-6.0, score_1w=-8.0, score_1d=-5.0,
+                score_4h=-2.5, score_1h=-6.0, weighted_score=score, rating_5_tier="STRONG SHORT" if score <= -5.5 else "MILD SHORT",
+                trigger_1h="", rsi_4h=42.0, rsi_1d=38.0, ema20_4h=61.5, ema50_4h=62.8, atr_4h_pct=2.2,
+                support_near=60.5, resistance_near=62.1, suggested_sl_pct=3.0, suggested_position_usd=1666.0,
+                tp1_price=58.0, tp2_price=55.0, alerts="", source_summary="Test",
+            )
+
+        tf_sol = {
+            "4H": {"s1": 60.5, "swing_low_20": 60.2, "atr_pct": 2.0},
+            "1H": {"s1": 60.6, "macd_state": "Bullish Cross", "candle_pattern": "Bullish Pinbar", "atr_pct": 1.1},
+        }
+        deriv_sol = [CryptoDerivativesSnapshot("SOL", "OKX", 60.86, 60.88, -0.06, -0.008, -8.0, 1000.0, 5e7, 0.75, 1.15, "")]
+
+        sigs_blocked = scan_five_strategies([_mk_sol(-5.6)], deriv_sol, {"SOL": tf_sol}, {"SOL": 60.86}, risk_usd=50.0)
+        self.assertEqual([s for s in sigs_blocked if s["strategy"] == "ORDERFLOW"], [])
+
+        sigs_allowed = scan_five_strategies([_mk_sol(-3.0)], deriv_sol, {"SOL": tf_sol}, {"SOL": 60.86}, risk_usd=50.0)
+        of_sigs = [s for s in sigs_allowed if s["strategy"] == "ORDERFLOW"]
+        self.assertEqual(len(of_sigs), 1)
+        self.assertEqual(of_sigs[0]["direction"], "Long")
+        self.assertGreaterEqual(of_sigs[0]["sl_pct"], 2.5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -616,10 +616,11 @@ def compute_five_strategy_levels(
     risk_usd: float,
     dec: int = 2,
     extra_sl_price: float | None = None,
+    min_sl_pct: float = 2.0,
 ) -> tuple[float, float, float, float, float]:
-    """Enforce SL >= 1.8x ATR (anti-noise) and TP1 = 1.0R (50% lock + BE), TP2 = 2.5R."""
+    """Enforce SL >= max(min_sl_pct, 1.8x ATR) (anti-noise) and TP1 = 1.0R (50% lock + BE), TP2 = 2.5R."""
     raw_atr = atr_pct if (atr_pct and atr_pct > 0) else 1.5
-    sl_pct = max(2.0, 1.8 * raw_atr)
+    sl_pct = max(float(min_sl_pct), 1.8 * raw_atr)
     if extra_sl_price and entry_price > 0:
         if is_long and extra_sl_price < entry_price:
             sl_pct = max(sl_pct, ((entry_price - extra_sl_price) / entry_price) * 100.0 + 0.25)
@@ -654,6 +655,8 @@ def _detect_sfp_signal(
         prior_low = min(float(c["low"]) for c in prior)
         prior_high = max(float(c["high"]) for c in prior)
         o_p, h_p, l_p, c_p = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
+        if c_p <= 0 or abs(live_price - c_p) / c_p > 0.025:
+            continue  # Skip stale/drifted SFP where live price already moved >2.5% away from sweep close
         body = max(abs(c_p - o_p), c_p * 0.0005)
         atr_pct = _get_tf_field(snap, "atr_pct")
 
@@ -934,6 +937,7 @@ def _detect_orderflow_signal(
     live_price: float,
     risk_usd: float,
     dec: int,
+    summary: AssetSummary | None = None,
 ) -> dict[str, Any] | None:
     """5. Orderflow & Squeeze Fade on overcrowded Crypto Perpetuals."""
     if deriv is None or live_price <= 0:
@@ -942,6 +946,7 @@ def _detect_orderflow_signal(
     s4h = tf_map.get("4H")
     if not s1h:
         return None
+    w_score = float(summary.weighted_score) if summary is not None else 0.0
     funding = deriv.funding_rate_pct
     basis = deriv.basis_pct
     lsr = deriv.long_short_ratio
@@ -951,12 +956,15 @@ def _detect_orderflow_signal(
     atr_pct = _get_tf_field(s1h, "atr_pct") or _get_tf_field(s4h, "atr_pct")
 
     # Long Squeeze Fade (Short): crowded Longs + near resistance + 1H momentum weakening
+    # Guard: do NOT fade an extreme STRONG LONG (>= +5.5 across 5 TFs)
     crowded_long = (funding is not None and funding >= 0.015) or (lsr is not None and lsr >= 1.6)
     res_lvls = [_get_tf_field(s4h, "r1"), _get_tf_field(s1h, "r1"), _get_tf_field(s4h, "swing_high_20")]
     near_res = any(lvl and abs(live_price - float(lvl)) / live_price <= 0.018 for lvl in res_lvls)
     bear_turn = ("Bearish Cross" in macd_1h) or (taker is not None and taker < 0.94) or (p1h in _REVERSAL_BEAR_PATTERNS)
-    if crowded_long and near_res and bear_turn:
-        sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, False, atr_pct, risk_usd, dec)
+    if crowded_long and near_res and bear_turn and w_score < 5.5:
+        sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
+            live_price, False, atr_pct, risk_usd, dec, min_sl_pct=2.5
+        )
         return {
             "strategy": "ORDERFLOW",
             "label": "5. Phái sinh quá tải (Orderflow)",
@@ -975,6 +983,7 @@ def _detect_orderflow_signal(
         }
 
     # Short Squeeze Fade (Long): crowded Shorts + near support + 1H momentum turning up
+    # Guard: do NOT catch falling knives into an extreme STRONG SHORT (<= -5.5 across 5 TFs)
     crowded_short = (
         (funding is not None and funding <= -0.005)
         or (basis is not None and basis <= -0.05)
@@ -983,8 +992,10 @@ def _detect_orderflow_signal(
     sup_lvls = [_get_tf_field(s4h, "s1"), _get_tf_field(s1h, "s1"), _get_tf_field(s4h, "swing_low_20")]
     near_sup = any(lvl and abs(live_price - float(lvl)) / live_price <= 0.018 for lvl in sup_lvls)
     bull_turn = ("Bullish Cross" in macd_1h) or (taker is not None and taker > 1.08) or (p1h in _REVERSAL_BULL_PATTERNS)
-    if crowded_short and near_sup and bull_turn:
-        sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, True, atr_pct, risk_usd, dec)
+    if crowded_short and near_sup and bull_turn and w_score > -5.5:
+        sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
+            live_price, True, atr_pct, risk_usd, dec, min_sl_pct=2.5
+        )
         return {
             "strategy": "ORDERFLOW",
             "label": "5. Phái sinh quá tải (Orderflow)",
@@ -1028,7 +1039,7 @@ def scan_five_strategies(
             _detect_pullback_signal(s.symbol, tf_map, s, price, risk_usd, dec),
             _detect_vcp_signal(s.symbol, tf_map, price, risk_usd, dec),
             _detect_mean_rev_signal(s.symbol, tf_map, price, risk_usd, dec),
-            _detect_orderflow_signal(s.symbol, tf_map, deriv_map.get(s.symbol), price, risk_usd, dec),
+            _detect_orderflow_signal(s.symbol, tf_map, deriv_map.get(s.symbol), price, risk_usd, dec, summary=s),
         ):
             if sig is not None:
                 found.append(sig)
