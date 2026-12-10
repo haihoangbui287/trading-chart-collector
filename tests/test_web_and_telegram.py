@@ -166,6 +166,7 @@ class TestTelegramAndWeb(unittest.TestCase):
             db_path = Path(tmp) / "orders.db"
             store = OrdersStore(db_path=db_path)
             svc = MarketStateService(config=load_config(), orders_store=store, enable_background=False)
+            svc.telegram = TelegramNotifier(bot_token="", chat_id="")
             svc.live_prices["BTC"] = 48000.0
             app = create_app(service=svc, enable_background=False)
             client = TestClient(app)
@@ -286,8 +287,10 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertAlmostEqual(perf.win_rate_pct, 50.0, places=1)
             self.assertAlmostEqual(perf.net_pnl_usd, 190.0, places=2)
 
-            # 3. Settings persistence API
-            svc = MarketStateService(config=load_config(), orders_store=store, enable_background=False)
+            # 3. Settings persistence API (isolated from live Telegram & local disk cache)
+            with patch("src.web.state.CACHE_PATH", Path(tmp) / "nonexistent_cache.json"):
+                svc = MarketStateService(config=load_config(), orders_store=store, enable_background=False)
+            svc.telegram = TelegramNotifier(bot_token="", chat_id="")
             app = create_app(service=svc, enable_background=False)
             client = TestClient(app)
             r_set = client.patch(
@@ -527,7 +530,9 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertEqual(res_again["restored_orders"], 0)
 
             # Test MarketStateService sync push endpoint with mocked webhook
-            svc = MarketStateService(orders_store=st2, enable_background=False)
+            with patch("src.web.state.CACHE_PATH", Path(tmp) / "nonexistent_cache.json"):
+                svc = MarketStateService(orders_store=st2, enable_background=False)
+            svc.telegram = TelegramNotifier(bot_token="", chat_id="")
             app = create_app(service=svc, enable_background=False)
             client_http = TestClient(app)
             with patch.dict(
