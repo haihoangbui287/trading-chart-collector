@@ -14,6 +14,7 @@ from src.web.bot_strategy import (
     compute_short_tf_levels,
     evaluate_asset_filters,
     evaluate_btc_spot_dca,
+    evaluate_open_soft_sl,
     evaluate_pending_trailing,
     scan_five_strategies,
 )
@@ -546,6 +547,55 @@ class TestTelegramAndWeb(unittest.TestCase):
                     self.assertTrue(h["sheet_sync"]["configured"])
                     self.assertEqual(h["sheet_sync"]["last_synced_count"], 1)
                     self.assertNotEqual(h["sheet_sync"]["last_sync_at"], "")
+
+    def test_soft_sl_directional_reasons_and_no_instant_fill_kill(self) -> None:
+        # Lower-High resistance rejection (bearish/favorable for Short) + old 4H bull candle + mild short_score=2.0
+        # MUST NOT trigger Soft SL on a Short trade, and MUST NEVER cite "Từ chối kháng cự" as a Short Soft SL reason.
+        lh_highs = [1095.0, 1094.8, 1094.0, 1093.5, 1092.8, 1092.0, 1091.5, 1090.8, 1090.0, 1089.0, 1088.5, 1088.0]
+        lh_candles = [{"open": h - 2.0, "high": h, "low": h - 4.0, "close": h - 2.5, "volume": 100.0, "is_closed": True} for h in lh_highs]
+        tf_map = {
+            "1H": {"candles": lh_candles, "close": 1085.77, "candle_pattern": "Bearish Pinbar"},
+            "4H": {"vol_ratio": 0.6, "candle_pattern": "Bullish Pinbar", "macd_state": "Âm"},
+            "15M": {"structure": "Sideway", "vol_ratio": 0.9, "candle_pattern": "Doji"},
+            "1D": {"rsi14": 48.0, "last_closed_rsi14": 48.0},
+        }
+        short_s = ShortTimeframeSummary(
+            symbol="COST", name="Costco", category="us_stock", currency="USD", current_price=1085.77,
+            chg_15m_pct=0.1, chg_30m_pct=0.1, chg_1h_pct=-0.2, score_15m=2.0, score_30m=2.0, score_1h=2.0,
+            short_weighted_score=2.0, short_rating="MILD LONG", context_4h_score=-3.0,
+            rsi_15m=52.0, rsi_30m=50.0, rsi_1h=48.0, ema20_15m=1085.0, ema20_30m=1085.2, ema20_1h=1086.0,
+            macd_15m_state="Dương", macd_30m_state="Dương", macd_1h_state="Âm",
+            atr_15m_pct=0.4, atr_1h_pct=0.9, s1_1h=1075.0, r1_1h=1090.0, swing_low_15m=1080.0, swing_high_15m=1092.0,
+            short_sl_pct=1.5, short_pos_usd=3333.0, short_tp1=1060.0, short_tp2=1045.0, short_signal="Short", source_summary="Test",
+        )
+        flt = evaluate_asset_filters("COST", tf_map, None, None, short_s)
+        self.assertTrue(flt.rejection_short)
+        self.assertFalse(flt.soft_sl_short)
+
+        # Even if a genuine Short-threat filter triggers (e.g. 15M strong bullish impulse),
+        # Soft SL must NOT fire on a just-filled order or tiny noise (-0.03R), and must ONLY cite Short-threat reasons.
+        tf_map["15M"] = {"structure": "HH/HL (Cấu trúc Tăng)", "vol_ratio": 1.8, "candle_pattern": "Bull Candle"}
+        short_s.short_weighted_score = 4.5
+        flt2 = evaluate_asset_filters("COST", tf_map, None, None, short_s)
+        self.assertTrue(flt2.soft_sl_short)
+        self.assertTrue(all("Từ chối kháng cự" not in r for r in flt2.soft_sl_short_reasons))
+
+        order_noise = ActiveOrderStatus(
+            row_num=10, order_time="2026-12-10 12:52", symbol="COST", timeframe="1H", direction="Short / Bot 15p-1H",
+            status="Đang mở", entry=1085.23, sl=1101.51, tp1=1060.81, tp2=1044.53, capital_usd=3071.0,
+            live_price=1085.77, unrealized_pnl_usd=-1.65, unrealized_r=-0.03,
+            dist_to_entry_pct=0.05, dist_to_sl_pct=1.45, dist_to_tp1_pct=2.3, dist_to_tp2_pct=3.8, alert="OK",
+        )
+        # Blocked by both skip_order_ids and min_adverse_r=-0.35
+        self.assertEqual(evaluate_open_soft_sl([order_noise], {"COST": flt2}, skip_order_ids={10}, min_adverse_r=-0.35), [])
+        self.assertEqual(evaluate_open_soft_sl([order_noise], {"COST": flt2}, min_adverse_r=-0.35), [])
+
+        # Fires once meaningfully underwater (-0.45R) with accurate Short-threat reason
+        order_deep = ActiveOrderStatus(**{**order_noise.__dict__, "live_price": 1092.55, "unrealized_pnl_usd": -22.5, "unrealized_r": -0.45})
+        warns = evaluate_open_soft_sl([order_deep], {"COST": flt2}, min_adverse_r=-0.35)
+        self.assertEqual(len(warns), 1)
+        self.assertNotIn("Từ chối kháng cự", warns[0]["reason"])
+        self.assertIn("Xung lực tăng mạnh 15M", warns[0]["reason"])
 
 
 if __name__ == "__main__":

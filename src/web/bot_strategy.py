@@ -58,6 +58,8 @@ class AssetFilterReport:
     soft_sl_short: bool = False
     soft_sl_long: bool = False
     reasons: list[str] = field(default_factory=list)
+    soft_sl_short_reasons: list[str] = field(default_factory=list)
+    soft_sl_long_reasons: list[str] = field(default_factory=list)
 
 
 def _get_tf_field(snap_or_dict: Any, key: str, default: Any = None) -> Any:
@@ -321,16 +323,23 @@ def evaluate_asset_filters(
         or (perp_squeeze and short_score >= 1.5)
     )
     report.block_long_chase = bool(report.rejection_short)
-    report.soft_sl_short = bool(
-        report.absorption_long
-        or m15_impulse
-        or (bull_4h_reversal and short_score >= 1.5)
-        or (perp_squeeze and short_score >= 4.0)
-    )
-    report.soft_sl_long = bool(
-        report.rejection_short
-        or (bear_4h_reversal and short_score <= -4.0)
-    )
+
+    # Strictly directional Soft SL reasons (never mix bearish/Long-warning reasons into Short Soft SL or vice versa)
+    if report.absorption_long:
+        report.soft_sl_short_reasons.append("Hấp thụ đáy (Higher Low >=3 lần, VolR 4H <0.7x, Khung ngắn >=+4)")
+    if m15_impulse and short_score >= 3.5:
+        report.soft_sl_short_reasons.append(f"Xung lực tăng mạnh 15M (HH/HL + VolR >=1.4x, điểm ngắn {short_score:+.1f})")
+    if bull_4h_reversal and short_score >= 4.0 and not report.rejection_short:
+        report.soft_sl_short_reasons.append(f"Đảo chiều tăng 4H + Khung ngắn tăng mạnh ({short_score:+.1f})")
+    if perp_squeeze and short_score >= 4.5:
+        report.soft_sl_short_reasons.append(f"Short Squeeze phái sinh mạnh (Funding/Basis âm, điểm ngắn {short_score:+.1f})")
+    report.soft_sl_short = bool(report.soft_sl_short_reasons)
+
+    if report.rejection_short and short_score <= -3.5 and not report.absorption_long:
+        report.soft_sl_long_reasons.append(f"Từ chối kháng cự (Lower High >=3 lần + Khung ngắn {short_score:+.1f})")
+    if bear_4h_reversal and short_score <= -4.0 and not report.absorption_long:
+        report.soft_sl_long_reasons.append(f"Đảo chiều giảm 4H + Khung ngắn giảm mạnh ({short_score:+.1f})")
+    report.soft_sl_long = bool(report.soft_sl_long_reasons)
     return report
 
 
@@ -555,12 +564,22 @@ def evaluate_pending_trailing(
 def evaluate_open_soft_sl(
     active_orders: list[ActiveOrderStatus],
     filter_map: dict[str, AssetFilterReport],
+    skip_order_ids: set[int] | None = None,
+    min_adverse_r: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Return Soft SL early-protection advisories for open trades facing counter-impulse."""
+    """Return Soft SL early-protection advisories for open trades facing counter-impulse.
+
+    When `min_adverse_r` is set (e.g. -0.35 for Auto Soft SL execution), only trigger
+    once the trade has moved meaningfully against entry, avoiding premature entry-noise exits.
+    """
     warnings: list[dict[str, Any]] = []
+    skipped = skip_order_ids or set()
     for o in active_orders:
-        if o.status != "Đang mở":
+        if o.status != "Đang mở" or int(o.row_num) in skipped:
             continue
+        if min_adverse_r is not None:
+            if o.unrealized_r is None or float(o.unrealized_r) > float(min_adverse_r):
+                continue
         flt = filter_map.get(o.symbol)
         if not flt:
             continue
@@ -572,7 +591,7 @@ def evaluate_open_soft_sl(
                     "symbol": o.symbol,
                     "direction": "SHORT",
                     "level": "SOFT_SL_SHORT",
-                    "reason": " | ".join(flt.reasons) or "Xung lực hồi ngược/Hấp thụ đáy đe dọa lệnh Short",
+                    "reason": " | ".join(flt.soft_sl_short_reasons) or "Xung lực hồi ngược/Hấp thụ đáy đe dọa lệnh Short",
                     "action": "Đề xuất kích hoạt Soft SL sớm hoặc dời SL hòa vốn/hủy Short đuổi.",
                 }
             )
@@ -583,7 +602,7 @@ def evaluate_open_soft_sl(
                     "symbol": o.symbol,
                     "direction": "LONG",
                     "level": "SOFT_SL_LONG",
-                    "reason": " | ".join(flt.reasons) or "Từ chối kháng cự Lower High đe dọa lệnh Long",
+                    "reason": " | ".join(flt.soft_sl_long_reasons) or "Từ chối kháng cự Lower High đe dọa lệnh Long",
                     "action": "Đề xuất kích hoạt Soft SL sớm hoặc chốt từng phần để bảo vệ vốn.",
                 }
             )

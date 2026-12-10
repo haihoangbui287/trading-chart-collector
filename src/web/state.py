@@ -189,6 +189,7 @@ class MarketStateService:
         self.sheet_sync_interval_sec = max(60, int(os.getenv("SHEET_SYNC_INTERVAL_SEC", "600")))
 
         self._lock = threading.RLock()
+        self._trade_lock = threading.Lock()
         self._sheet_sync_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._analysis_thread: threading.Thread | None = None
@@ -627,68 +628,79 @@ class MarketStateService:
             return out
 
     def _process_auto_trades(self) -> list[dict[str, Any]]:
-        settings = self.orders_store.get_settings()
-        if not settings.get("auto_execute", True):
-            return []
-        with self._lock:
-            prices_copy = dict(self.live_prices)
-        events = self.orders_store.process_live_executions(prices_copy)
-
-        if settings.get("auto_soft_sl", True):
+        with self._trade_lock:
+            settings = self.orders_store.get_settings()
+            if not settings.get("auto_execute", True):
+                return []
             with self._lock:
-                summ_map = {s.symbol: s for s in self.summaries}
-                short_map = {s.symbol: s for s in self.short_summaries}
-                deriv_map = {d.symbol: d for d in self.derivatives}
-            tf_maps = self._get_tf_maps_copy()
-            active_now = self.orders_store.evaluate_active(prices_copy)
-            flt_map = {
-                o.symbol: evaluate_asset_filters(
-                    o.symbol,
-                    tf_maps.get(o.symbol),
-                    deriv_map.get(o.symbol),
-                    summ_map.get(o.symbol),
-                    short_map.get(o.symbol),
-                )
-                for o in active_now
-                if o.status == "Đang mở"
-            }
-            for w in evaluate_open_soft_sl(active_now, flt_map):
-                live_p = float(prices_copy.get(w["symbol"]) or 0.0)
-                if live_p > 0:
-                    closed_ev = self.orders_store.close_order_soft_sl(w["order_id"], live_p, w["reason"])
-                    if closed_ev:
-                        events.append(closed_ev)
+                prices_copy = dict(self.live_prices)
+            events = self.orders_store.process_live_executions(prices_copy)
+            just_filled_ids = {int(ev["order_id"]) for ev in events if ev.get("event_type") == "AUTO_FILL"}
 
-        if settings.get("auto_trail_pending", True):
-            tf_maps = self._get_tf_maps_copy()
-            proposals = evaluate_pending_trailing(
-                self.orders_store.list_orders(),
-                prices_copy,
-                tf_maps,
-            )
-            for p in proposals:
-                trailed = self.orders_store.trail_pending_order(
-                    order_id=p["order_id"],
-                    new_entry=p["new_entry"],
-                    new_sl=p["new_sl"],
-                    new_tp1=p["new_tp1"],
-                    new_tp2=p["new_tp2"],
-                    new_capital_usd=p["new_capital_usd"],
-                    detail=p["detail"],
-                )
-                if trailed:
-                    events.append(trailed)
+            if settings.get("auto_soft_sl", True):
+                with self._lock:
+                    summ_map = {s.symbol: s for s in self.summaries}
+                    short_map = {s.symbol: s for s in self.short_summaries}
+                    deriv_map = {d.symbol: d for d in self.derivatives}
+                tf_maps = self._get_tf_maps_copy()
+                active_now = self.orders_store.evaluate_active(prices_copy)
+                flt_map = {
+                    o.symbol: evaluate_asset_filters(
+                        o.symbol,
+                        tf_maps.get(o.symbol),
+                        deriv_map.get(o.symbol),
+                        summ_map.get(o.symbol),
+                        short_map.get(o.symbol),
+                    )
+                    for o in active_now
+                    if o.status == "Đang mở"
+                }
+                for w in evaluate_open_soft_sl(
+                    active_now,
+                    flt_map,
+                    skip_order_ids=just_filled_ids,
+                    min_adverse_r=-0.35,
+                ):
+                    live_p = float(prices_copy.get(w["symbol"]) or 0.0)
+                    if live_p > 0:
+                        closed_ev = self.orders_store.close_order_soft_sl(w["order_id"], live_p, w["reason"])
+                        if closed_ev:
+                            events.append(closed_ev)
 
-        if events:
-            with self._lock:
-                self._version += 1
-            self.mark_sheet_dirty()
-            for ev in events:
-                logger.info("Auto-execution event: %s", ev)
-                self._notify_execution_event(ev)
-        return events
+            if settings.get("auto_trail_pending", True):
+                tf_maps = self._get_tf_maps_copy()
+                proposals = evaluate_pending_trailing(
+                    self.orders_store.list_orders(),
+                    prices_copy,
+                    tf_maps,
+                )
+                for p in proposals:
+                    trailed = self.orders_store.trail_pending_order(
+                        order_id=p["order_id"],
+                        new_entry=p["new_entry"],
+                        new_sl=p["new_sl"],
+                        new_tp1=p["new_tp1"],
+                        new_tp2=p["new_tp2"],
+                        new_capital_usd=p["new_capital_usd"],
+                        detail=p["detail"],
+                    )
+                    if trailed:
+                        events.append(trailed)
+
+            if events:
+                with self._lock:
+                    self._version += 1
+                self.mark_sheet_dirty()
+                for ev in events:
+                    logger.info("Auto-execution event: %s", ev)
+                    self._notify_execution_event(ev)
+            return events
 
     def _evaluate_auto_signals(self) -> list[dict[str, Any]]:
+        with self._trade_lock:
+            return self._evaluate_auto_signals_locked()
+
+    def _evaluate_auto_signals_locked(self) -> list[dict[str, Any]]:
         settings = self.orders_store.get_settings()
         run_4h = bool(settings.get("auto_signal_bot", False))
         run_short = bool(settings.get("auto_short_bot", False))
