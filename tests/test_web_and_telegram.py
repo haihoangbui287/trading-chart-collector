@@ -10,10 +10,12 @@ from src.models import ActiveOrderStatus, AssetSummary, CryptoDerivativesSnapsho
 from src.telegram.bot import AlertDeduplicator, TelegramBotPoller, TelegramNotifier
 from src.web.bot_strategy import (
     assess_portfolio_context,
+    compute_five_strategy_levels,
     compute_short_tf_levels,
     evaluate_asset_filters,
     evaluate_btc_spot_dca,
     evaluate_pending_trailing,
+    scan_five_strategies,
 )
 from src.web.orders_store import OrdersStore
 from src.web.server import create_app
@@ -386,6 +388,97 @@ class TestTelegramAndWeb(unittest.TestCase):
             reply = poller.handle_command("/chienluoc")
             self.assertIn("CHIẾN LƯỢC BOT", reply)
             self.assertIn("$50", reply)
+
+    def test_five_strategies_detection_and_leaderboard(self) -> None:
+        # 1. Verify SL >= 1.8x ATR & TP1 = 1.0R (50%+BE) & TP2 = 2.5R
+        sl_pct, sl_p, tp1, tp2, cap = compute_five_strategy_levels(100.0, True, atr_pct=2.0, risk_usd=50.0)
+        self.assertAlmostEqual(sl_pct, 3.6, places=2)
+        self.assertAlmostEqual(sl_p, 96.4, places=2)
+        self.assertAlmostEqual(tp1, 103.6, places=2)  # exact 1.0R
+        self.assertAlmostEqual(tp2, 109.0, places=2)  # exact 2.5R
+        self.assertAlmostEqual(cap, round(50.0 / 0.036, 2), places=1)
+
+        # 2. Construct synthetic setups for all 5 methods across test assets
+        sfp_candles = [
+            {"open": 102.0, "high": 104.0, "low": 100.0, "close": 101.5, "volume": 100.0, "rsi14": 48.0, "is_closed": True}
+            for _ in range(15)
+        ] + [
+            {"open": 100.2, "high": 102.0, "low": 99.1, "close": 101.2, "volume": 180.0, "rsi14": 52.0, "is_closed": True}
+        ]
+        vcp_candles = (
+            [{"open": 100.0, "high": 105.0, "low": 95.0, "close": 101.0, "volume": 100.0, "rsi14": 50.0, "is_closed": True} for _ in range(6)]
+            + [{"open": 101.0, "high": 103.0, "low": 100.0, "close": 102.0, "volume": 80.0, "rsi14": 53.0, "is_closed": True} for _ in range(5)]
+            + [{"open": 102.5, "high": 107.0, "low": 102.0, "close": 106.5, "volume": 220.0, "rsi14": 64.0, "is_closed": True}]
+        )
+        mr_candles = (
+            [{"open": 100.0, "high": 101.0, "low": 96.0, "close": 97.0, "volume": 100.0, "rsi14": 21.0, "is_closed": True} for _ in range(6)]
+            + [{"open": 96.5, "high": 97.5, "low": 95.0, "close": 96.2, "volume": 110.0, "rsi14": 26.0, "is_closed": True} for _ in range(6)]
+        )
+
+        def _mk_sum(sym: str, price: float, w_score: float, score_1d: float = 4.0) -> AssetSummary:
+            return AssetSummary(
+                symbol=sym, name=sym, category="crypto" if sym == "BTC" else "us_stock", currency="USD",
+                current_price=price, change_1h_pct=0.5, change_1d_pct=1.0, score_1m=2.0, score_1w=3.0,
+                score_1d=score_1d, score_4h=3.0, score_1h=2.0, weighted_score=w_score, rating_5_tier="MILD LONG",
+                trigger_1h="", rsi_4h=50.0, rsi_1d=50.0, ema20_4h=price, ema50_4h=price, atr_4h_pct=2.0,
+                support_near=price * 0.98, resistance_near=price * 1.02, suggested_sl_pct=3.0,
+                suggested_position_usd=3333.0, tp1_price=price * 1.045, tp2_price=price * 1.075,
+                alerts="", source_summary="Test",
+            )
+
+        summaries = [
+            _mk_sum("ETH", 101.2, 2.0, 1.0),
+            _mk_sum("NVDA", 104.5, 6.0, 5.0),
+            _mk_sum("TSM", 106.5, 5.0, 4.0),
+            _mk_sum("AAPL", 96.2, -2.0, -1.0),
+            _mk_sum("BTC", 50000.0, -3.0, -3.0),
+        ]
+        tf_maps = {
+            "ETH": {"4H": {"candles": sfp_candles, "atr_pct": 1.8}},
+            "NVDA": {
+                "1D": {"adx14": 31.0, "ma_alignment": "Bullish Stack"},
+                "4H": {"adx14": 28.0, "ema20": 104.0, "ema50": 103.5, "s1": 104.2, "pivot": 105.0, "swing_high_20": 110.0, "swing_low_20": 100.0, "vol_ratio": 0.75, "atr_pct": 2.0},
+            },
+            "TSM": {"4H": {"candles": vcp_candles, "vol_ratio": 1.9, "bb_width_pct": 3.8, "atr_pct": 2.0}},
+            "AAPL": {"4H": {"adx14": 20.0, "candles": mr_candles, "rsi14": 26.0, "pct_vs_ema20": -3.5, "bb_pct_b": 0.02, "atr_pct": 1.6}},
+            "BTC": {
+                "4H": {"r1": 50200.0, "swing_high_20": 50300.0, "atr_pct": 2.0},
+                "1H": {"r1": 50100.0, "macd_state": "Bearish Cross (Cắt xuống)", "candle_pattern": "Bearish Pinbar", "atr_pct": 1.2},
+            },
+        }
+        derivs = [CryptoDerivativesSnapshot("BTC", "OKX", 50000.0, 49900.0, 0.2, 0.025, 27.0, 1000.0, 5e7, 1.85, 0.85, "")]
+        sigs = scan_five_strategies(summaries, derivs, tf_maps, {s.symbol: s.current_price for s in summaries}, risk_usd=50.0)
+        detected_codes = {s["strategy"] for s in sigs}
+        self.assertEqual(detected_codes, {"SFP", "PULLBACK", "VCP", "MEAN_REV", "ORDERFLOW"})
+
+        # 3. Verify SQLite strategy leaderboard & best_strategy ranking + Telegram /hieusuat
+        with tempfile.TemporaryDirectory() as tmp:
+            st = OrdersStore(db_path=Path(tmp) / "orders.db")
+            # SFP: 2 wins (100% WR)
+            for _ in range(2):
+                oid = st.create_order({"symbol": "ETH", "timeframe": "4H", "direction": "Long / [SFP]", "status": "Đang mở", "entry": 100.0, "sl": 96.4, "tp1": 103.6, "capital_usd": 1388.0, "strategy": "SFP"})["id"]
+                st.update_order(oid, {"status": "Chốt lời", "exit_price": 107.2, "pnl_usd": 100.0})
+            # VCP: 1 win, 1 loss (50% WR)
+            oid_w = st.create_order({"symbol": "TSM", "timeframe": "4H", "direction": "Long / [VCP]", "status": "Đang mở", "entry": 100.0, "sl": 96.4, "capital_usd": 1388.0, "strategy": "VCP"})["id"]
+            st.update_order(oid_w, {"status": "Chốt lời", "exit_price": 103.6, "pnl_usd": 50.0})
+            oid_l = st.create_order({"symbol": "NVDA", "timeframe": "4H", "direction": "Long / [VCP]", "status": "Đang mở", "entry": 100.0, "sl": 96.4, "capital_usd": 1388.0, "strategy": "VCP"})["id"]
+            st.update_order(oid_l, {"status": "Cắt lỗ", "exit_price": 96.4, "pnl_usd": -50.0})
+
+            perf = st.summarize_performance()
+            self.assertEqual(perf.best_strategy, "SFP")
+            by_code = {r.strategy: r for r in perf.by_strategy}
+            self.assertEqual(len(by_code), 5)  # All 5 core strategies always represented
+            self.assertAlmostEqual(by_code["SFP"].win_rate_pct, 100.0, places=1)
+            self.assertAlmostEqual(by_code["VCP"].win_rate_pct, 50.0, places=1)
+
+            poller = TelegramBotPoller(
+                TelegramNotifier(bot_token="", chat_id=""),
+                lambda: {"updated_at_local": "2026-12-10 08:50", "performance": {"closed_orders": perf.closed_orders, "wins": perf.wins, "losses": perf.losses, "win_rate_pct": perf.win_rate_pct, "net_pnl_usd": perf.net_pnl_usd, "best_strategy": perf.best_strategy, "by_strategy": [r.__dict__ for r in perf.by_strategy]}},
+            )
+            txt = poller.handle_command("/hieusuat")
+            self.assertIn("THỐNG KÊ HIỆU SUẤT 5 PHƯƠNG THỨC", txt)
+            self.assertIn("TỐT NHẤT", txt)
+            self.assertIn("SFP", txt)
 
 
 if __name__ == "__main__":

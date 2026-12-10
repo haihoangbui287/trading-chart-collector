@@ -231,6 +231,33 @@ def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) 
         lines.append(f"\n💎 <b>Spot DCA BTC:</b> {_esc(dca['message'])}")
     if guards:
         lines.append("\n🛡️ <b>Bộ lọc kích hoạt:</b> " + ", ".join(f"{g['symbol']}" for g in guards[:6]))
+    five = bot_insight.get("five_strategy_signals") or []
+    if five:
+        lines.append("\n⚡ <b>Tín hiệu 5 phương thức đang khớp điều kiện:</b>")
+        for s in five[:5]:
+            lines.append(
+                f"• <b>[{_esc(s['strategy'])}] {_esc(s['symbol'])}</b> ({_esc(s['direction'])} {s['timeframe']}) @ <code>{s['entry']}</code> | SL {s['sl']} | TP1(1R) {s['tp1']}"
+            )
+    return "\n".join(lines)
+
+
+def format_strategy_leaderboard_html(perf: dict[str, Any], updated_at_local: str) -> str:
+    """Format win-rate leaderboard across the 5 trading methods for Telegram `/hieusuat`."""
+    rows = perf.get("by_strategy") or []
+    best = perf.get("best_strategy") or ""
+    lines = [
+        f"🏆 <b>THỐNG KÊ HIỆU SUẤT 5 PHƯƠNG THỨC ({_esc(updated_at_local)} GMT+7)</b>",
+        f"Tổng: {perf.get('closed_orders', 0)} đóng ({perf.get('wins', 0)}W-{perf.get('losses', 0)}L) | "
+        f"Win Rate: <b>{perf.get('win_rate_pct', 0):.1f}%</b> | PnL: <b>${perf.get('net_pnl_usd', 0):+,.2f}</b>",
+        "",
+    ]
+    for r in rows:
+        crown = " 🏆 <b>TỐT NHẤT</b>" if best and r.get("strategy") == best else ""
+        lines.append(
+            f"• <b>{_esc(r.get('label'))}</b>{crown}\n"
+            f"   Đóng: {r.get('closed_orders', 0)} ({r.get('wins', 0)}W-{r.get('losses', 0)}L) | Mở: {r.get('open_orders', 0)} | "
+            f"WR: <b>{r.get('win_rate_pct', 0):.1f}%</b> | PF: {r.get('profit_factor', 0):.2f} | PnL: <b>${r.get('net_pnl_usd', 0):+.2f}</b>"
+        )
     return "\n".join(lines)
 
 
@@ -452,7 +479,8 @@ class TelegramBotPoller:
                 "🤖 <b>Trợ lý Trading Desk 24/7</b>\n\n"
                 "Các lệnh hỗ trợ:\n"
                 f"• <code>/tomtat</code> — Bảng điểm hội tụ {len(summaries) or 40} mã + Vĩ mô\n"
-                "• <code>/chienluoc</code> — Kèo chủ đạo, Risk $100/$50, Bộ lọc &amp; Spot DCA BTC\n"
+                "• <code>/chienluoc</code> — Kèo chủ đạo, 5 phương thức, Risk $100/$50 &amp; Spot DCA\n"
+                "• <code>/hieusuat</code> — Bảng xếp hạng Win Rate 5 cách thức giao dịch\n"
                 "• <code>/gia ANT</code> (hoặc BTC, NVDA, TSM, BRK.B, FPT...) — Chi tiết 1 mã\n"
                 "• <code>/khungngan</code> — Tín hiệu khung 15M-30M-1H\n"
                 "• <code>/lenh</code> — Theo dõi lệnh đang mở, PnL &amp; Portfolio Heat\n"
@@ -467,6 +495,11 @@ class TelegramBotPoller:
             if not bi:
                 return "⏳ Hệ thống đang khởi tạo chiến lược bot, vui lòng thử lại sau vài giây."
             return format_bot_insight_html(bi, updated)
+        if cmd in {"/hieusuat", "/stats", "/winrate"}:
+            perf = state.get("performance")
+            if not perf:
+                return "⏳ Chưa có dữ liệu hiệu suất."
+            return format_strategy_leaderboard_html(perf, updated)
         if cmd in {"/khungngan", "/short"}:
             if not short_summaries:
                 return "⏳ Chưa có dữ liệu khung ngắn, vui lòng thử lại sau vài giây."

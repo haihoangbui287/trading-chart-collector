@@ -48,6 +48,7 @@ from src.web.bot_strategy import (
     evaluate_open_soft_sl,
     evaluate_pending_trailing,
     pick_4h_entry_plan,
+    scan_five_strategies,
 )
 from src.web.orders_store import OrdersStore
 
@@ -463,6 +464,7 @@ class MarketStateService:
             "AUTO_SL": "🛑 <b>TỰ ĐỘNG CẮT LỖ (SL)</b>",
             "AUTO_SIGNAL_OPEN": "🤖 <b>BOT MỞ LỆNH ĐA KHUNG (4H)</b>",
             "AUTO_SIGNAL_SHORT": "⚡ <b>BOT MỞ LỆNH KHUNG NGẮN (15P-1H)</b>",
+            "AUTO_SIGNAL_FIVE": "🎯 <b>BOT 5 PHƯƠNG THỨC MỞ LỆNH</b>",
             "AUTO_TRAIL_PENDING": "🧲 <b>TỰ ĐỘNG DỜI LỆNH CHỜ (EMA7 4H)</b>",
             "AUTO_SOFT_SL": "🛡️ <b>TỰ ĐỘNG ĐÓNG LỆNH SOFT SL</b>",
             "SOFT_SL_WARNING": "⚠️ <b>CẢNH BÁO SOFT SL CHỦ ĐỘNG</b>",
@@ -572,7 +574,8 @@ class MarketStateService:
         settings = self.orders_store.get_settings()
         run_4h = bool(settings.get("auto_signal_bot", False))
         run_short = bool(settings.get("auto_short_bot", False))
-        if not run_4h and not run_short:
+        run_five = bool(settings.get("auto_five_strategies", True))
+        if not run_4h and not run_short and not run_five:
             return []
 
         with self._lock:
@@ -598,11 +601,76 @@ class MarketStateService:
             logger.info("Bot paused by Circuit Breaker (%d consecutive losses today).", gov.consecutive_losses_today)
             return []
 
-        max_pos = int(settings.get("max_open_positions", 3))
+        max_pos = int(settings.get("max_open_positions", 5))
         active_syms = {o.symbol for o in active}
+        active_strategies = {o.strategy for o in active if o.strategy}
         open_risk = gov.open_heat_usd
         corr_dirs = set(gov.active_correlated_directions)
         created_events: list[dict[str, Any]] = []
+
+        # 0. High-Probability 5-Strategy Auto-Bot (SFP, PULLBACK, VCP, MEAN_REV, ORDERFLOW)
+        # Enforces SL >= 1.8x ATR and TP1 = 1.0R (50% lock + BE), max 1 live trade per strategy
+        if run_five:
+            strat_risk = min(gov.effective_4h_risk_usd, 50.0) if gov.downscaled_to_50 else gov.effective_4h_risk_usd
+            summ_map = {s.symbol: s for s in summaries_copy}
+            five_signals = scan_five_strategies(
+                summaries=summaries_copy,
+                derivatives=list(deriv_by_sym.values()),
+                tf_maps=tf_maps,
+                live_prices=prices_copy,
+                risk_usd=strat_risk,
+            )
+            for sig in five_signals:
+                if len(active_syms) >= max_pos:
+                    break
+                sym = sig["symbol"]
+                st_code = sig["strategy"]
+                if sym in active_syms or st_code in active_strategies:
+                    continue
+                is_long = sig["direction"] == "Long"
+                dir_key = "LONG" if is_long else "SHORT"
+                if sym in CORRELATED_CRYPTO_BASKET and dir_key in corr_dirs:
+                    continue
+                flt = evaluate_asset_filters(sym, tf_maps.get(sym), deriv_by_sym.get(sym), summ_map.get(sym), short_by_sym.get(sym))
+                if st_code not in {"SFP", "MEAN_REV", "ORDERFLOW"} and ((not is_long and flt.block_short) or (is_long and flt.block_long_chase)):
+                    continue
+                if open_risk + strat_risk > gov.max_heat_usd:
+                    continue
+                dec = 0 if sym == "FPT" else 2
+                order = self.orders_store.create_order(
+                    {
+                        "symbol": sym,
+                        "timeframe": sig["timeframe"],
+                        "direction": f"{sig['direction']} / [{st_code}]",
+                        "status": "Đang mở",
+                        "entry": sig["entry"],
+                        "sl": sig["sl"],
+                        "tp1": sig["tp1"],
+                        "tp2": sig["tp2"],
+                        "capital_usd": sig["capital_usd"],
+                        "note": f"[{st_code}] {sig['label']} | {sig['reason']} | SL {sig['sl_pct']:.1f}% (>=1.8x ATR), TP1=1.0R (50%+BE)",
+                        "is_auto": True,
+                        "strategy": st_code,
+                    }
+                )
+                ev = self.orders_store.record_execution_event(
+                    order_id=int(order["id"]),
+                    symbol=sym,
+                    event_type="AUTO_SIGNAL_FIVE",
+                    price=sig["entry"],
+                    pnl_usd=None,
+                    detail=(
+                        f"[{st_code}] {sig['direction']} @ {sig['entry']:.{dec}f} | "
+                        f"SL {sig['sl']:.{dec}f} ({sig['sl_pct']:.1f}%) | TP1(1R) {sig['tp1']:.{dec}f} | {sig['reason']}"
+                    ),
+                )
+                created_events.append(ev)
+                self._notify_execution_event(ev)
+                active_syms.add(sym)
+                active_strategies.add(st_code)
+                if sym in CORRELATED_CRYPTO_BASKET:
+                    corr_dirs.add(dir_key)
+                open_risk += strat_risk
 
         # 1. Multi-TF 4H Primary Calls (30% Scout / 70% Limit EMA7 4H or 100% Limit + $100/$50 Scaling)
         if run_4h:
@@ -654,6 +722,7 @@ class MarketStateService:
                             "capital_usd": cap,
                             "note": f"{ref_note} {entry_text}",
                             "is_auto": True,
+                            "strategy": "MULTI_TF_4H",
                         }
                     )
                     ev = self.orders_store.record_execution_event(
@@ -684,6 +753,7 @@ class MarketStateService:
                             "capital_usd": cap1,
                             "note": f"{ref_note} 30% Scout ({s.rating_5_tier})",
                             "is_auto": True,
+                            "strategy": "MULTI_TF_4H",
                         }
                     )
                     ev1 = self.orders_store.record_execution_event(
@@ -711,6 +781,7 @@ class MarketStateService:
                             "capital_usd": cap2,
                             "note": f"{ref_note} 70% Limit đón hồi EMA7 4H",
                             "is_auto": True,
+                            "strategy": "MULTI_TF_4H",
                         }
                     )
                     ev2 = self.orders_store.record_execution_event(
@@ -794,6 +865,7 @@ class MarketStateService:
                         "capital_usd": cap,
                         "note": f"[Bot Khung ngắn $50 | SL {sl_pct:.2f}% >=1.5x ATR 1H | Điểm {ss.short_weighted_score:+.1f}]",
                         "is_auto": True,
+                        "strategy": "SHORT_15M_1H",
                     }
                 )
                 ev = self.orders_store.record_execution_event(
@@ -918,6 +990,7 @@ class MarketStateService:
                 "macro_snapshots": dict(self.macro_snapshots),
                 "asset_snapshots": dict(self.asset_snapshots),
                 "bot_insight": self._compute_bot_insight_locked(),
+                "performance": asdict(self.orders_store.summarize_performance()),
             }
 
     def get_snapshot_payload(self) -> dict[str, Any]:

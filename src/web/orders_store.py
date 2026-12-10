@@ -16,6 +16,7 @@ from src.models import (
     ActiveOrderStatus,
     AssetPerformanceRow,
     ClosedTradeSummary,
+    StrategyPerformanceRow,
     TradingPerformanceSummary,
 )
 from src.sheets.formatter import _parse_sheet_datetime, _parse_sheet_number
@@ -23,6 +24,34 @@ from src.sheets.formatter import _parse_sheet_datetime, _parse_sheet_number
 DEFAULT_DB_PATH = ROOT_DIR / "data" / "orders.db"
 
 VALID_STATUSES = {"Đang mở", "Chờ khớp", "Chốt lời", "Cắt lỗ", "Đóng tay", "Đã hủy"}
+
+CORE_FIVE_STRATEGIES: tuple[str, ...] = ("SFP", "PULLBACK", "VCP", "MEAN_REV", "ORDERFLOW")
+
+STRATEGY_LABELS: dict[str, str] = {
+    "SFP": "1. Quét thanh khoản (SFP)",
+    "PULLBACK": "2. Trend Pullback hợp lưu",
+    "VCP": "3. Nén biến động (VCP/Squeeze)",
+    "MEAN_REV": "4. Mean Reversion + Phân kỳ",
+    "ORDERFLOW": "5. Phái sinh quá tải (Orderflow)",
+    "MULTI_TF_4H": "Đa khung 4H (EMA7)",
+    "SHORT_15M_1H": "Khung ngắn 15p-1H",
+    "MANUAL": "Thủ công / Khác",
+}
+
+
+def normalize_strategy_code(raw: str | None, direction: str = "", note: str = "", is_auto: bool = False) -> str:
+    code = str(raw or "").strip().upper()
+    if code in STRATEGY_LABELS:
+        return code
+    blob = f"{direction} {note}".upper()
+    for k in CORE_FIVE_STRATEGIES:
+        if f"[{k}]" in blob or f" {k} " in blob:
+            return k
+    if "15P-1H" in blob or "KHUNG NGẮN" in blob:
+        return "SHORT_15M_1H"
+    if is_auto or "AUTO-BOT" in blob or "SCOUT" in blob:
+        return "MULTI_TF_4H"
+    return "MANUAL"
 
 
 class OrdersStore:
@@ -66,7 +95,8 @@ class OrdersStore:
                     sheet_row_num INTEGER,
                     tp1_hit INTEGER DEFAULT 0,
                     realized_partial_pnl REAL DEFAULT 0.0,
-                    is_auto INTEGER DEFAULT 0
+                    is_auto INTEGER DEFAULT 0,
+                    strategy TEXT DEFAULT 'MANUAL'
                 )
                 """
             )
@@ -77,6 +107,7 @@ class OrdersStore:
                 ("tp1_hit", "INTEGER DEFAULT 0"),
                 ("realized_partial_pnl", "REAL DEFAULT 0.0"),
                 ("is_auto", "INTEGER DEFAULT 0"),
+                ("strategy", "TEXT DEFAULT 'MANUAL'"),
             ):
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE orders ADD COLUMN {col_name} {col_def}")
@@ -107,10 +138,11 @@ class OrdersStore:
                 "auto_execute": os.getenv("BOT_AUTO_EXECUTE", "1"),
                 "auto_signal_bot": os.getenv("BOT_AUTO_SIGNAL", "0"),
                 "auto_short_bot": os.getenv("BOT_AUTO_SHORT", "0"),
+                "auto_five_strategies": os.getenv("BOT_AUTO_FIVE_STRATEGIES", "1"),
                 "auto_trail_pending": os.getenv("BOT_AUTO_TRAIL", "1"),
                 "auto_soft_sl": os.getenv("BOT_AUTO_SOFT_SL", "1"),
                 "circuit_breaker_reset_at": "",
-                "max_open_positions": os.getenv("BOT_MAX_POSITIONS", "3"),
+                "max_open_positions": os.getenv("BOT_MAX_POSITIONS", "5"),
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -124,15 +156,23 @@ class OrdersStore:
             "auto_execute": raw.get("auto_execute", "1") == "1",
             "auto_signal_bot": raw.get("auto_signal_bot", "0") == "1",
             "auto_short_bot": raw.get("auto_short_bot", "0") == "1",
+            "auto_five_strategies": raw.get("auto_five_strategies", "1") == "1",
             "auto_trail_pending": raw.get("auto_trail_pending", "1") == "1",
             "auto_soft_sl": raw.get("auto_soft_sl", "1") == "1",
             "circuit_breaker_reset_at": str(raw.get("circuit_breaker_reset_at", "") or ""),
-            "max_open_positions": int(raw.get("max_open_positions", "3")),
+            "max_open_positions": int(raw.get("max_open_positions", "5")),
         }
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
-            for bool_key in ("auto_execute", "auto_signal_bot", "auto_short_bot", "auto_trail_pending", "auto_soft_sl"):
+            for bool_key in (
+                "auto_execute",
+                "auto_signal_bot",
+                "auto_short_bot",
+                "auto_five_strategies",
+                "auto_trail_pending",
+                "auto_soft_sl",
+            ):
                 if bool_key in updates:
                     conn.execute(
                         "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
@@ -213,6 +253,7 @@ class OrdersStore:
         note = str(payload.get("note") or "").strip()
         sheet_row_num = int(payload["sheet_row_num"]) if payload.get("sheet_row_num") not in (None, "") else None
         is_auto = 1 if payload.get("is_auto") else 0
+        strategy = normalize_strategy_code(payload.get("strategy"), direction, note, bool(is_auto))
 
         if entry <= 0 or sl <= 0:
             raise ValueError("Entry và SL phải lớn hơn 0")
@@ -222,8 +263,8 @@ class OrdersStore:
                 """
                 INSERT INTO orders (
                     order_time, symbol, timeframe, direction, status,
-                    entry, sl, tp1, tp2, capital_usd, exit_price, pnl_usd, note, sheet_row_num, is_auto
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    entry, sl, tp1, tp2, capital_usd, exit_price, pnl_usd, note, sheet_row_num, is_auto, strategy
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     order_time,
@@ -241,6 +282,7 @@ class OrdersStore:
                     note,
                     sheet_row_num,
                     is_auto,
+                    strategy,
                 ),
             )
             conn.commit()
@@ -268,6 +310,7 @@ class OrdersStore:
             "exit_price",
             "pnl_usd",
             "note",
+            "strategy",
         }
         merged = dict(existing)
         for key, val in updates.items():
@@ -275,6 +318,8 @@ class OrdersStore:
                 continue
             if key == "symbol" and val is not None:
                 merged[key] = str(val).strip().upper()
+            elif key == "strategy" and val is not None:
+                merged[key] = normalize_strategy_code(str(val), str(merged.get("direction", "")), str(merged.get("note", "")), bool(merged.get("is_auto")))
             elif key in {"entry", "sl", "tp1", "tp2", "capital_usd", "exit_price", "pnl_usd"}:
                 merged[key] = float(val) if val not in (None, "") else None
             elif key == "status" and val is not None:
@@ -303,7 +348,7 @@ class OrdersStore:
                 UPDATE orders
                 SET order_time = ?, symbol = ?, timeframe = ?, direction = ?, status = ?,
                     entry = ?, sl = ?, tp1 = ?, tp2 = ?, capital_usd = ?,
-                    exit_price = ?, pnl_usd = ?, note = ?
+                    exit_price = ?, pnl_usd = ?, note = ?, strategy = ?
                 WHERE id = ?
                 """,
                 (
@@ -320,6 +365,7 @@ class OrdersStore:
                     merged["exit_price"],
                     merged["pnl_usd"],
                     merged["note"],
+                    normalize_strategy_code(merged.get("strategy"), str(merged.get("direction", "")), str(merged.get("note", "")), bool(merged.get("is_auto"))),
                     order_id,
                 ),
             )
@@ -469,6 +515,7 @@ class OrdersStore:
                     dist_to_tp1_pct=dist_tp1,
                     dist_to_tp2_pct=dist_tp2,
                     alert=alert,
+                    strategy=normalize_strategy_code(o.get("strategy"), direction, str(o.get("note") or ""), bool(o.get("is_auto"))),
                 )
             )
         return results
@@ -478,6 +525,13 @@ class OrdersStore:
         orders = self.list_orders()
         closed_trades: list[ClosedTradeSummary] = []
         by_asset_acc: dict[str, dict[str, Any]] = {}
+        by_strat_acc: dict[str, dict[str, Any]] = {
+            code: {
+                "total": 0, "closed": 0, "open": 0, "pending": 0,
+                "wins": 0, "losses": 0, "gp": 0.0, "gl": 0.0, "net_pnl": 0.0,
+            }
+            for code in CORE_FIVE_STRATEGIES
+        }
         total_orders = 0
         open_orders = 0
         pending_orders = 0
@@ -487,27 +541,41 @@ class OrdersStore:
             if status == "Đã hủy":
                 continue
             sym = str(o["symbol"]).upper()
+            strat = normalize_strategy_code(o.get("strategy"), str(o.get("direction") or ""), str(o.get("note") or ""), bool(o.get("is_auto")))
             bucket = by_asset_acc.setdefault(
                 sym,
                 {"total": 0, "closed": 0, "open": 0, "pending": 0, "wins": 0, "losses": 0, "net_pnl": 0.0},
             )
+            sbucket = by_strat_acc.setdefault(
+                strat,
+                {"total": 0, "closed": 0, "open": 0, "pending": 0, "wins": 0, "losses": 0, "gp": 0.0, "gl": 0.0, "net_pnl": 0.0},
+            )
             total_orders += 1
             bucket["total"] += 1
+            sbucket["total"] += 1
             if status == "Đang mở":
                 open_orders += 1
                 bucket["open"] += 1
+                sbucket["open"] += 1
                 continue
             if status == "Chờ khớp":
                 pending_orders += 1
                 bucket["pending"] += 1
+                sbucket["pending"] += 1
                 continue
             pnl = float(o["pnl_usd"]) if o["pnl_usd"] is not None else 0.0
             bucket["closed"] += 1
             bucket["net_pnl"] += pnl
+            sbucket["closed"] += 1
+            sbucket["net_pnl"] += pnl
             if pnl > 0:
                 bucket["wins"] += 1
+                sbucket["wins"] += 1
+                sbucket["gp"] += pnl
             elif pnl < 0:
                 bucket["losses"] += 1
+                sbucket["losses"] += 1
+                sbucket["gl"] += pnl
             closed_trades.append(
                 ClosedTradeSummary(
                     order_time=str(o["order_time"]),
@@ -519,6 +587,7 @@ class OrdersStore:
                     pnl_usd=pnl,
                     status=status,
                     note=str(o["note"] or ""),
+                    strategy=strat,
                 )
             )
 
@@ -562,6 +631,35 @@ class OrdersStore:
             )
             for sym, b in by_asset_acc.items()
         ]
+
+        by_strategy_rows: list[StrategyPerformanceRow] = []
+        for code, b in by_strat_acc.items():
+            c_cnt = b["closed"]
+            s_wr = (b["wins"] / c_cnt * 100.0) if c_cnt > 0 else 0.0
+            s_pf = (b["gp"] / abs(b["gl"])) if b["gl"] < 0 else (99.99 if b["gp"] > 0 else 0.0)
+            s_exp = (b["net_pnl"] / c_cnt) if c_cnt > 0 else 0.0
+            by_strategy_rows.append(
+                StrategyPerformanceRow(
+                    strategy=code,
+                    label=STRATEGY_LABELS.get(code, code),
+                    total_orders=b["total"],
+                    closed_orders=c_cnt,
+                    open_orders=b["open"],
+                    pending_orders=b["pending"],
+                    wins=b["wins"],
+                    losses=b["losses"],
+                    win_rate_pct=round(s_wr, 1),
+                    net_pnl_usd=round(b["net_pnl"], 2),
+                    profit_factor=round(s_pf, 2),
+                    expectancy_usd=round(s_exp, 2),
+                )
+            )
+
+        # Rank strategies with closed trades first (by win_rate, profit_factor, net_pnl), then core order
+        ranked_closed = [r for r in by_strategy_rows if r.closed_orders > 0]
+        ranked_closed.sort(key=lambda r: (r.win_rate_pct, r.profit_factor, r.net_pnl_usd), reverse=True)
+        best_strategy = ranked_closed[0].strategy if ranked_closed else ""
+
         return TradingPerformanceSummary(
             total_orders=total_orders,
             closed_orders=closed_count,
@@ -578,6 +676,8 @@ class OrdersStore:
             expectancy_usd=round(expectancy, 2),
             max_drawdown_usd=round(max_dd, 2),
             by_asset=by_asset_rows,
+            by_strategy=by_strategy_rows,
+            best_strategy=best_strategy,
             recent_closed=list(reversed(closed_trades[-10:])),
         )
 

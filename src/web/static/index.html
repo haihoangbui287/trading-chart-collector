@@ -224,6 +224,32 @@
       <!-- TAB 4: JOURNAL & PERFORMANCE -->
       <div class="tab-panel" id="panel-journal">
         <div class="perf-summary" id="perf-summary"></div>
+
+        <div class="sub-block">
+          <div class="journal-toolbar">
+            <h3>Bảng thống kê &amp; so sánh hiệu suất 5 phương thức (SL &ge; 1.8x ATR · TP1 1.0R)</h3>
+            <span class="badge badge-bull" id="best-strategy-badge">Đang thu thập dữ liệu</span>
+          </div>
+          <div class="table-wrap">
+            <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th>Phương thức (Nhãn dán)</th>
+                  <th class="num">Tổng</th>
+                  <th class="num">Mở / Chờ</th>
+                  <th class="num">Đóng (W-L)</th>
+                  <th>Win Rate</th>
+                  <th class="num">PF</th>
+                  <th class="num">Expectancy</th>
+                  <th class="num">PnL ròng ($)</th>
+                  <th>Xếp hạng</th>
+                </tr>
+              </thead>
+              <tbody id="strategy-stats-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="journal-toolbar">
           <h3>Toàn bộ nhật ký lệnh (SQLite nội bộ)</h3>
           <div class="toolbar-btns">
@@ -238,6 +264,7 @@
                 <th>ID</th>
                 <th>Thời gian</th>
                 <th>Mã</th>
+                <th>Chiến lược</th>
                 <th>Khung</th>
                 <th>Chiều</th>
                 <th>Trạng thái</th>
@@ -314,6 +341,10 @@
           <label class="switch-row">
             <input type="checkbox" id="chk-auto-trail" checked />
             <span>Tự động dời lệnh chờ theo EMA7 4H (&ge; 1.5%)</span>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="chk-auto-five-strategies" checked />
+            <span>Bot 5 phương thức (SFP, Pullback, VCP, MeanRev, Orderflow)</span>
           </label>
           <label class="switch-row">
             <input type="checkbox" id="chk-auto-signal" />
@@ -397,6 +428,19 @@
         <label>
           <span>Chiều lệnh</span>
           <input type="text" id="f-direction" value="Short / Limit EMA20" required />
+        </label>
+        <label>
+          <span>Nhãn chiến lược</span>
+          <select id="f-strategy">
+            <option value="SFP">1. Quét thanh khoản (SFP)</option>
+            <option value="PULLBACK">2. Trend Pullback hợp lưu</option>
+            <option value="VCP">3. Nén biến động (VCP/Squeeze)</option>
+            <option value="MEAN_REV">4. Mean Reversion + Phân kỳ</option>
+            <option value="ORDERFLOW">5. Phái sinh quá tải (Orderflow)</option>
+            <option value="MULTI_TF_4H">Đa khung 4H (EMA7)</option>
+            <option value="SHORT_15M_1H">Khung ngắn 15p-1H</option>
+            <option value="MANUAL" selected>Thủ công / Khác</option>
+          </select>
         </label>
         <label>
           <span>Trạng thái</span>

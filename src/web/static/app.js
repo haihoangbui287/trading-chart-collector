@@ -490,6 +490,22 @@ function evaluateOrderClientSide(order) {
   };
 }
 
+function strategyBadgeHtml(code) {
+  const map = {
+    SFP: ["SFP · Thanh khoản", "strat-sfp"],
+    PULLBACK: ["Pullback hợp lưu", "strat-pullback"],
+    VCP: ["VCP · Nén nổ", "strat-vcp"],
+    MEAN_REV: ["MeanRev · Phân kỳ", "strat-mean_rev"],
+    ORDERFLOW: ["Orderflow · Phái sinh", "strat-orderflow"],
+    MULTI_TF_4H: ["Đa khung 4H", "strat-multi_tf_4h"],
+    SHORT_15M_1H: ["Khung ngắn 15p-1H", "strat-short_15m_1h"],
+    MANUAL: ["Thủ công", "strat-manual"],
+  };
+  const key = String(code || "MANUAL").toUpperCase();
+  const [label, cls] = map[key] || [key, "strat-manual"];
+  return `<span class="strat-badge ${cls}">${escapeHtml(label)}</span>`;
+}
+
 function renderOrdersAndHeat() {
   const snap = state.snapshot;
   if (!snap) return;
@@ -562,7 +578,7 @@ function renderOrdersAndHeat() {
               <strong>${escapeHtml(o.symbol)} <span class="muted">(${escapeHtml(o.timeframe)})</span></strong>
               <span class="badge ${o.status === "Đang mở" ? "badge-accent" : "badge-amber"}">${escapeHtml(o.status)}</span>
             </div>
-            <div class="order-meta">${escapeHtml(o.direction)}</div>
+            <div class="order-meta">${strategyBadgeHtml(o.strategy)} <span style="margin-left:4px">${escapeHtml(o.direction)}</span></div>
             <div class="order-grid mono">
               <span>Live: <strong>${fmtPrice(o.live_price, o.symbol)}</strong></span>
               <span>Entry: ${fmtPrice(o.entry, o.symbol)}</span>
@@ -612,13 +628,17 @@ function renderOrdersAndHeat() {
     const guardHtml = guards.length
       ? `<div class="brain-row muted">🛡️ Chặn nhiễu: ${guards.map((g) => `<b>${escapeHtml(g.symbol)}</b>`).join(", ")}</div>`
       : "";
+    const five = bi.five_strategy_signals || [];
+    const fiveHtml = five.length
+      ? `<div class="brain-row"><strong>Tín hiệu 5 cách thức (${five.length}):</strong><div>${five.slice(0, 4).map((s) => `${strategyBadgeHtml(s.strategy)} <span class="mono">${escapeHtml(s.symbol)} ${escapeHtml(s.direction)}</span>`).join(" ")}</div></div>`
+      : `<div class="brain-row muted">5 phương thức: Đang quét 40 mã (SL ≥ 1.8x ATR, TP1 1R)...</div>`;
 
     brainEl.innerHTML = `
       <div class="brain-badges">
         <span class="badge ${riskCls}">Risk 4H: $${fmtNum(gov.effective_4h_risk_usd || 100, 0)}</span>
         <span class="badge ${cbCls}">${gov.circuit_breaker_active ? "Ngắt mạch 24h (" + gov.consecutive_losses_today + " SL)" : "Circuit: An toàn"}</span>
       </div>
-      ${pcHtml}${softHtml}${dcaHtml}${guardHtml}
+      ${pcHtml}${fiveHtml}${softHtml}${dcaHtml}${guardHtml}
     `;
   }
 
@@ -636,10 +656,55 @@ function renderJournalTab() {
     <div class="perf-tile"><span>PF / Expectancy / MaxDD</span><strong class="mono">${fmtNum(p.profit_factor, 2)} | ${p.expectancy_usd >= 0 ? "+" : "-"}$${fmtNum(Math.abs(p.expectancy_usd || 0), 1)} | -$${fmtNum(p.max_drawdown_usd || 0, 0)}</strong></div>
   `;
 
+  // Render 5-Strategy Leaderboard Table
+  const stratRows = p.by_strategy || [];
+  const bestCode = p.best_strategy || "";
+  const bestBadgeEl = $("best-strategy-badge");
+  if (bestBadgeEl) {
+    const bestRow = stratRows.find((r) => r.strategy === bestCode);
+    bestBadgeEl.textContent = bestRow
+      ? `🏆 Tốt nhất: ${bestRow.label} (${fmtNum(bestRow.win_rate_pct, 1)}% WR)`
+      : "Chưa có lệnh đóng để xếp hạng";
+  }
+  const stratBody = $("strategy-stats-tbody");
+  if (stratBody) {
+    stratBody.innerHTML = stratRows.length
+      ? stratRows
+          .map((r) => {
+            const isBest = bestCode && r.strategy === bestCode;
+            const wrCls = r.win_rate_pct >= 60 ? "" : r.win_rate_pct >= 40 ? "mid" : "low";
+            const rankHtml = isBest
+              ? `<span class="badge badge-bull">🏆 Tốt nhất</span>`
+              : r.closed_orders > 0
+              ? `<span class="badge badge-neutral">Đang theo dõi</span>`
+              : `<span class="muted">Chờ lệnh đóng</span>`;
+            return `
+              <tr class="${isBest ? "selected" : ""}">
+                <td>${strategyBadgeHtml(r.strategy)} <span style="margin-left:6px">${escapeHtml(r.label)}</span></td>
+                <td class="num mono">${r.total_orders}</td>
+                <td class="num mono muted">${r.open_orders} / ${r.pending_orders}</td>
+                <td class="num mono">${r.closed_orders} (${r.wins}W-${r.losses}L)</td>
+                <td>
+                  <div class="wr-viz">
+                    <div class="wr-track"><div class="wr-fill ${wrCls}" style="width:${Math.min(100, r.win_rate_pct || 0).toFixed(0)}%"></div></div>
+                    <strong class="mono">${fmtNum(r.win_rate_pct, 1)}%</strong>
+                  </div>
+                </td>
+                <td class="num mono">${fmtNum(r.profit_factor, 2)}</td>
+                <td class="num mono ${clsSign(r.expectancy_usd)}">${r.expectancy_usd >= 0 ? "+" : "-"}$${fmtNum(Math.abs(r.expectancy_usd || 0), 2)}</td>
+                <td class="num mono ${clsSign(r.net_pnl_usd)}">${r.net_pnl_usd >= 0 ? "+" : "-"}$${fmtNum(Math.abs(r.net_pnl_usd || 0), 2)}</td>
+                <td>${rankHtml}</td>
+              </tr>
+            `;
+          })
+          .join("")
+      : `<tr><td colspan="9" class="empty-cell">Chưa có thống kê phương thức.</td></tr>`;
+  }
+
   const tbody = $("journal-tbody");
   const orders = snap.all_orders || [];
   if (orders.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="13" class="empty-cell">Chưa có lệnh nào trong cơ sở dữ liệu nội bộ.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="14" class="empty-cell">Chưa có lệnh nào trong cơ sở dữ liệu nội bộ.</td></tr>`;
     return;
   }
 
@@ -650,6 +715,7 @@ function renderJournalTab() {
         <td class="mono muted">#${o.id}</td>
         <td class="mono muted">${escapeHtml(o.order_time)}</td>
         <td><strong>${escapeHtml(o.symbol)}</strong></td>
+        <td>${strategyBadgeHtml(o.strategy)}</td>
         <td class="mono">${escapeHtml(o.timeframe)}</td>
         <td>${escapeHtml(o.direction)}</td>
         <td><span class="badge ${o.status === "Đang mở" ? "badge-accent" : o.status === "Chốt lời" ? "badge-bull" : o.status === "Cắt lỗ" ? "badge-bear" : "badge-neutral"}">${escapeHtml(o.status)}</span></td>
@@ -686,6 +752,7 @@ function renderJournalTab() {
       AUTO_SOFT_SL: ["Auto Soft SL", "badge-amber"],
       AUTO_SIGNAL_OPEN: ["Bot 4H mở", "badge-accent"],
       AUTO_SIGNAL_SHORT: ["Bot 15p-1H mở", "badge-accent"],
+      AUTO_SIGNAL_FIVE: ["Bot 5PP mở", "badge-bull"],
       AUTO_TRAIL_PENDING: ["Dời Limit EMA7", "badge-amber"],
       SOFT_SL_WARNING: ["Cảnh báo Soft SL", "badge-bear"],
       SPOT_DCA_ALERT: ["Spot DCA BTC", "badge-bull"],
@@ -713,6 +780,9 @@ function renderJournalTab() {
     $("chk-auto-execute").checked = Boolean(snap.settings.auto_execute);
     $("chk-auto-soft-sl").checked = Boolean(snap.settings.auto_soft_sl ?? true);
     $("chk-auto-trail").checked = Boolean(snap.settings.auto_trail_pending ?? true);
+    if ($("chk-auto-five-strategies")) {
+      $("chk-auto-five-strategies").checked = Boolean(snap.settings.auto_five_strategies ?? true);
+    }
     $("chk-auto-signal").checked = Boolean(snap.settings.auto_signal_bot);
     $("chk-auto-short").checked = Boolean(snap.settings.auto_short_bot);
   }
@@ -1231,6 +1301,7 @@ function openEditOrderModal(orderId) {
   $("f-symbol").value = o.symbol;
   $("f-timeframe").value = o.timeframe || "4H";
   $("f-direction").value = o.direction || "";
+  if ($("f-strategy")) $("f-strategy").value = o.strategy || "MANUAL";
   $("f-status").value = o.status || "Đang mở";
   $("f-entry").value = o.entry ?? "";
   $("f-sl").value = o.sl ?? "";
@@ -1249,6 +1320,7 @@ async function saveOrderForm(ev) {
     symbol: $("f-symbol").value,
     timeframe: $("f-timeframe").value,
     direction: $("f-direction").value,
+    strategy: $("f-strategy") ? $("f-strategy").value : "MANUAL",
     status: $("f-status").value,
     entry: Number($("f-entry").value),
     sl: Number($("f-sl").value),
@@ -1467,6 +1539,12 @@ $("chk-auto-soft-sl").addEventListener("change", (ev) => {
 $("chk-auto-trail").addEventListener("change", (ev) => {
   saveAutoSetting({ auto_trail_pending: ev.target.checked });
 });
+
+if ($("chk-auto-five-strategies")) {
+  $("chk-auto-five-strategies").addEventListener("change", (ev) => {
+    saveAutoSetting({ auto_five_strategies: ev.target.checked });
+  });
+}
 
 $("chk-auto-signal").addEventListener("change", (ev) => {
   saveAutoSetting({ auto_signal_bot: ev.target.checked });

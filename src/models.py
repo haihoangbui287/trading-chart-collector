@@ -176,6 +176,7 @@ class ActiveOrderStatus:
     dist_to_tp1_pct: float | None
     dist_to_tp2_pct: float | None
     alert: str
+    strategy: str = ""
 
 
 @dataclass
@@ -247,6 +248,25 @@ class ClosedTradeSummary:
     pnl_usd: float
     status: str
     note: str
+    strategy: str = ""
+
+
+@dataclass
+class StrategyPerformanceRow:
+    """Aggregated performance stats for one trading strategy/method."""
+
+    strategy: str
+    label: str
+    total_orders: int
+    closed_orders: int
+    open_orders: int
+    pending_orders: int
+    wins: int
+    losses: int
+    win_rate_pct: float
+    net_pnl_usd: float
+    profit_factor: float
+    expectancy_usd: float
 
 
 @dataclass
@@ -268,4 +288,6 @@ class TradingPerformanceSummary:
     expectancy_usd: float = 0.0
     max_drawdown_usd: float = 0.0
     by_asset: list[AssetPerformanceRow] = field(default_factory=list)
+    by_strategy: list[StrategyPerformanceRow] = field(default_factory=list)
+    best_strategy: str = ""
     recent_closed: list[ClosedTradeSummary] = field(default_factory=list)

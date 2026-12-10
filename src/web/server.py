@@ -43,6 +43,7 @@ class OrderCreateRequest(BaseModel):
     capital_usd: float | None = None
     note: str = ""
     order_time: str | None = None
+    strategy: str | None = None
 
 
 class OrderUpdateRequest(BaseModel):
@@ -58,6 +59,7 @@ class OrderUpdateRequest(BaseModel):
     exit_price: float | None = None
     pnl_usd: float | None = None
     note: str | None = None
+    strategy: str | None = None
 
 
 class TelegramTestRequest(BaseModel):
@@ -68,6 +70,7 @@ class SettingsUpdateRequest(BaseModel):
     auto_execute: bool | None = None
     auto_signal_bot: bool | None = None
     auto_short_bot: bool | None = None
+    auto_five_strategies: bool | None = None
     auto_trail_pending: bool | None = None
     auto_soft_sl: bool | None = None
     reset_circuit_breaker: bool | None = None
@@ -193,7 +196,7 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
         updated = state_service.orders_store.update_settings(updates)
         if updated.get("auto_execute"):
             state_service._process_auto_trades()
-        if updated.get("auto_signal_bot") or updated.get("auto_short_bot"):
+        if updated.get("auto_signal_bot") or updated.get("auto_short_bot") or updated.get("auto_five_strategies"):
             state_service._evaluate_auto_signals()
         return {"ok": True, "settings": updated}
 
