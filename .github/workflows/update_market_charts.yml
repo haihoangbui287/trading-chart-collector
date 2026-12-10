@@ -52,3 +52,6 @@ jobs:
             FLAGS="--init-format"
           fi
           python -m src.main $FLAGS
+
+      - name: Keep Render Trading Desk awake
+        run: curl -fsS --max-time 25 "https://trading-desk-24x7.onrender.com/api/health" || true

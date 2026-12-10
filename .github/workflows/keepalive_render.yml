@@ -1,8 +1,8 @@
-﻿name: Keep Render Trading Desk Awake (10m)
+name: Keep Render Trading Desk Awake (5m)
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 jobs:
