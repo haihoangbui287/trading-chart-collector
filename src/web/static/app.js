@@ -530,7 +530,8 @@ function renderOrdersAndHeat() {
     }
   }
 
-  const heatPct = (openRisk / 300) * 100;
+  const maxRisk = Number((snap.portfolio_heat && snap.portfolio_heat.max_risk_usd) || 1000);
+  const heatPct = (openRisk / maxRisk) * 100;
   $("heat-risk").textContent = `$${fmtNum(openRisk, 2)}`;
   const pnlEl = $("heat-pnl");
   pnlEl.textContent = `${totalPnl >= 0 ? "+" : "-"}$${fmtNum(Math.abs(totalPnl), 2)}`;
@@ -541,7 +542,7 @@ function renderOrdersAndHeat() {
   fill.className = `heat-fill ${heatPct > 100 ? "danger" : heatPct >= 70 ? "warn" : ""}`;
 
   const badge = $("heat-badge");
-  if (openRisk > 300) {
+  if (openRisk > maxRisk) {
     badge.className = "badge badge-bear";
     badge.textContent = "Vượt hạn mức";
   } else if (heatPct >= 70) {
@@ -551,7 +552,7 @@ function renderOrdersAndHeat() {
     badge.className = "badge badge-bull";
     badge.textContent = "Hợp lệ";
   }
-  $("heat-pct-label").textContent = `${heatPct.toFixed(1)}% hạn mức $300`;
+  $("heat-pct-label").textContent = `${heatPct.toFixed(1)}% hạn mức $${fmtNum(maxRisk, 0)}`;
   $("heat-counts").textContent = `Mở: ${openCnt} | Chờ: ${pendingCnt}`;
 
   const listEl = $("active-orders-list");

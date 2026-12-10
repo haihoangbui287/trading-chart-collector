@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -60,6 +61,15 @@ class AssetFilterReport:
     reasons: list[str] = field(default_factory=list)
     soft_sl_short_reasons: list[str] = field(default_factory=list)
     soft_sl_long_reasons: list[str] = field(default_factory=list)
+
+
+def get_max_portfolio_heat_usd() -> float:
+    """Configurable max total open portfolio risk (default $1,000 / 10R at $100 per trade)."""
+    try:
+        val = float(os.getenv("MAX_PORTFOLIO_RISK_USD", "1000"))
+        return max(100.0, val)
+    except ValueError:
+        return 1000.0
 
 
 def _get_tf_field(snap_or_dict: Any, key: str, default: Any = None) -> Any:
@@ -184,7 +194,7 @@ def assess_portfolio_context(
 
     return PortfolioGovernance(
         open_heat_usd=round(open_heat, 2),
-        max_heat_usd=300.0,
+        max_heat_usd=get_max_portfolio_heat_usd(),
         base_4h_risk_usd=base_4h_risk,
         effective_4h_risk_usd=round(effective_4h, 2),
         effective_short_risk_usd=round(base_short_risk, 2),

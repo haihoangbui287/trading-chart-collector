@@ -48,6 +48,7 @@ from src.web.bot_strategy import (
     evaluate_asset_filters,
     evaluate_open_soft_sl,
     evaluate_pending_trailing,
+    get_max_portfolio_heat_usd,
     pick_4h_entry_plan,
     scan_five_strategies,
 )
@@ -751,7 +752,7 @@ class MarketStateService:
             logger.info("Bot paused by Circuit Breaker (%d consecutive losses today).", gov.consecutive_losses_today)
             return []
 
-        max_pos = int(settings.get("max_open_positions", 5))
+        max_pos = int(settings.get("max_open_positions", 10))
         active_syms = {o.symbol for o in active}
         active_strategies = {o.strategy for o in active if o.strategy}
         open_risk = gov.open_heat_usd
@@ -1206,6 +1207,7 @@ class MarketStateService:
                     )
 
             bot_insight = self._compute_bot_insight_locked()
+            max_heat_usd = get_max_portfolio_heat_usd()
             return {
                 "version": self._version,
                 "updated_at_local": self.updated_at_local,
@@ -1235,8 +1237,8 @@ class MarketStateService:
                 "bot_insight": bot_insight,
                 "portfolio_heat": {
                     "open_risk_usd": round(total_risk, 2),
-                    "max_risk_usd": 300.0,
-                    "heat_pct": round((total_risk / 300.0) * 100.0, 1),
+                    "max_risk_usd": max_heat_usd,
+                    "heat_pct": round((total_risk / max_heat_usd) * 100.0, 1),
                     "unrealized_pnl_usd": round(total_unreal_pnl, 2),
                     "open_count": open_cnt,
                     "pending_count": pending_cnt,
@@ -1327,7 +1329,7 @@ class MarketStateService:
         lines.append("\n2. LỆNH ĐANG MỞ & PORTFOLIO HEAT:")
         heat = snap["portfolio_heat"]
         lines.append(
-            f"- Portfolio Heat: ${heat['open_risk_usd']:.2f} / $300 ({heat['heat_pct']:.1f}%) | "
+            f"- Portfolio Heat: ${heat['open_risk_usd']:.2f} / ${heat['max_risk_usd']:.0f} ({heat['heat_pct']:.1f}%) | "
             f"PnL tạm tính: ${heat['unrealized_pnl_usd']:+.2f} | Mở: {heat['open_count']}, Chờ: {heat['pending_count']}"
         )
         for o in snap.get("active_orders", []):

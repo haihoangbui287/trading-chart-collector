@@ -143,7 +143,7 @@ class OrdersStore:
                 "auto_trail_pending": os.getenv("BOT_AUTO_TRAIL", "1"),
                 "auto_soft_sl": os.getenv("BOT_AUTO_SOFT_SL", "1"),
                 "circuit_breaker_reset_at": "",
-                "max_open_positions": os.getenv("BOT_MAX_POSITIONS", "5"),
+                "max_open_positions": os.getenv("BOT_MAX_POSITIONS", "10"),
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -161,7 +161,7 @@ class OrdersStore:
             "auto_trail_pending": raw.get("auto_trail_pending", "1") == "1",
             "auto_soft_sl": raw.get("auto_soft_sl", "1") == "1",
             "circuit_breaker_reset_at": str(raw.get("circuit_breaker_reset_at", "") or ""),
-            "max_open_positions": int(raw.get("max_open_positions", "5")),
+            "max_open_positions": int(raw.get("max_open_positions", "10")),
         }
 
     def update_settings(self, updates: dict[str, Any]) -> dict[str, Any]:
@@ -185,7 +185,7 @@ class OrdersStore:
                     (str(updates["circuit_breaker_reset_at"] or ""),),
                 )
             if "max_open_positions" in updates:
-                val = max(1, min(10, int(updates["max_open_positions"])))
+                val = max(1, min(15, int(updates["max_open_positions"])))
                 conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('max_open_positions', ?)",
                     (str(val),),
@@ -1044,6 +1044,10 @@ class OrdersStore:
                     if k not in valid_keys:
                         continue
                     str_v = "1" if v is True else ("0" if v is False else str(v if v is not None else ""))
+                    if k == "max_open_positions":
+                        env_max = os.getenv("BOT_MAX_POSITIONS", "").strip()
+                        if env_max.isdigit() and str_v.isdigit():
+                            str_v = str(max(int(str_v), int(env_max)))
                     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (k, str_v))
                     restored_settings += 1
 

@@ -74,7 +74,7 @@ class SettingsUpdateRequest(BaseModel):
     auto_trail_pending: bool | None = None
     auto_soft_sl: bool | None = None
     reset_circuit_breaker: bool | None = None
-    max_open_positions: int | None = Field(default=None, ge=1, le=10)
+    max_open_positions: int | None = Field(default=None, ge=1, le=15)
 
 
 def create_app(service: MarketStateService | None = None, enable_background: bool = True) -> FastAPI:

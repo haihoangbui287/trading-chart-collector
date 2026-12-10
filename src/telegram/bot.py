@@ -209,7 +209,7 @@ def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) 
     lines = [
         f"🧠 <b>CHIẾN LƯỢC BOT ĐA KHUNG &amp; 15P-1H ({_esc(updated_at_local)} GMT+7)</b>",
         f"• Risk 4H hiện tại: <b>${gov.get('effective_4h_risk_usd', 100):.0f}/lệnh</b> ({_esc(gov.get('downscale_reason', ''))}) | 15p-1H: <b>${gov.get('effective_short_risk_usd', 50):.0f}</b>",
-        f"• Circuit Breaker: {cb_txt} | Heat: ${gov.get('open_heat_usd', 0):.0f}/${gov.get('max_heat_usd', 300):.0f}",
+        f"• Circuit Breaker: {cb_txt} | Heat: ${gov.get('open_heat_usd', 0):.0f}/${gov.get('max_heat_usd', 1000):.0f}",
         "",
     ]
     if pc:
@@ -313,11 +313,12 @@ def format_orders_html(orders: list[ActiveOrderStatus], updated_at_local: str) -
                 f"   {_esc(o.alert)}"
             )
 
-    heat_pct = (total_risk / 300.0) * 100.0
-    heat_badge = "🚨 VƯỢT HẠN MỨC" if total_risk > 300.0 else "✅ AN TOÀN"
+    max_heat = max(100.0, float(os.getenv("MAX_PORTFOLIO_RISK_USD", "1000") or 1000.0))
+    heat_pct = (total_risk / max_heat) * 100.0
+    heat_badge = "🚨 VƯỢT HẠN MỨC" if total_risk > max_heat else "✅ AN TOÀN"
     lines.append("")
     lines.append(
-        f"🔥 <b>Portfolio Heat:</b> ${total_risk:,.2f} / $300 ({heat_pct:.1f}% — {heat_badge})\n"
+        f"🔥 <b>Portfolio Heat:</b> ${total_risk:,.2f} / ${max_heat:,.0f} ({heat_pct:.1f}% — {heat_badge})\n"
         f"💰 <b>Tổng PnL mở:</b> ${total_pnl:+,.2f} | Mở: {open_cnt} | Chờ: {pending_cnt}"
     )
     return "\n".join(lines)
