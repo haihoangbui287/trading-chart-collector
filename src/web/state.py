@@ -351,7 +351,9 @@ class MarketStateService:
                     logger.warning("Full refresh failed for %s", msg)
                     return macro.symbol, None, None, msg
 
-            workers = max(1, int(os.getenv("ANALYSIS_WORKERS", "2" if os.getenv("RENDER") else "6")))
+            workers = max(1, int(os.getenv("ANALYSIS_WORKERS", "4" if os.getenv("RENDER") else "6")))
+            is_cold_boot = len(self.summaries) < len(self.config.assets)
+            done_count = 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 asset_futs = [pool.submit(_collect_one_asset, a) for a in self.config.assets]
                 macro_futs = [pool.submit(_collect_one_macro, m) for m in self.config.macro_assets]
@@ -371,6 +373,21 @@ class MarketStateService:
                         derivs_by_sym[sym] = deriv
                     if err_msg:
                         errors.append(err_msg)
+                    done_count += 1
+                    if is_cold_boot and (done_count % 6 == 0):
+                        partial_sum = [summaries_by_sym[a.symbol] for a in self.config.assets if a.symbol in summaries_by_sym]
+                        partial_short = [short_by_sym[a.symbol] for a in self.config.assets if a.symbol in short_by_sym]
+                        partial_deriv = [derivs_by_sym[a.symbol] for a in self.config.assets if a.symbol in derivs_by_sym]
+                        with self._lock:
+                            self.updated_at_local = updated_at
+                            self.asset_snapshots.update(asset_snaps)
+                            self.serialized_assets.update(ser_assets)
+                            self.summaries = partial_sum
+                            self.short_summaries = partial_short
+                            self.derivatives = partial_deriv
+                            for s in partial_sum:
+                                self.live_prices[s.symbol] = s.current_price
+                            self._version += 1
 
                 for fut in as_completed(macro_futs):
                     sym, snaps, ser_tf, err_msg = fut.result()
