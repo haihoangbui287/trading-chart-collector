@@ -568,6 +568,7 @@ function renderOrdersAndHeat() {
             : o.alert.includes("TP")
             ? "alert-good"
             : "";
+        const pnlCls = clsSign(o.unrealized_pnl_usd);
         const pnlStr =
           o.unrealized_pnl_usd !== null && o.unrealized_pnl_usd !== undefined
             ? `${o.unrealized_pnl_usd >= 0 ? "+" : "-"}$${fmtNum(Math.abs(o.unrealized_pnl_usd), 2)} (${o.unrealized_r >= 0 ? "+" : ""}${fmtNum(o.unrealized_r, 2)}R)`
@@ -585,7 +586,7 @@ function renderOrdersAndHeat() {
               <span>SL: ${fmtPrice(o.sl, o.symbol)} (${o.dist_to_sl_pct !== null && o.dist_to_sl_pct !== undefined ? o.dist_to_sl_pct.toFixed(2) + "%" : "--"})</span>
               <span>Vốn: ${o.capital_usd ? "$" + fmtNum(o.capital_usd, 0) : "--"}</span>
             </div>
-            ${o.status === "Đang mở" ? `<div class="order-meta mono ${clsSign(o.unrealized_pnl_usd)}" style="margin-top:6px">PnL: <strong>${pnlStr}</strong></div>` : ""}
+            ${o.status === "Đang mở" ? `<div class="order-pnl-row mono ${pnlCls}"><span>PnL tạm tính</span><strong>${pnlStr}</strong></div>` : ""}
             <div class="order-alert-bar">${escapeHtml(o.alert)}</div>
             <div class="order-btns">
               <button type="button" class="btn btn-secondary btn-sm" data-close-order="${o.row_num}">Đóng / Sửa</button>
@@ -642,18 +643,43 @@ function renderOrdersAndHeat() {
     `;
   }
 
-  renderJournalTab();
+  renderJournalTab(active);
 }
 
-function renderJournalTab() {
+function fmtSignedUsd(val) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return "--";
+  const n = Number(val);
+  return `${n >= 0 ? "+" : "-"}$${fmtNum(Math.abs(n), 2)}`;
+}
+
+function renderJournalTab(evaluatedActive) {
   const snap = state.snapshot;
   if (!snap) return;
+  const activeList = Array.isArray(evaluatedActive)
+    ? evaluatedActive
+    : (snap.active_orders || []).map(evaluateOrderClientSide);
+  const activeById = {};
+  const livePnlByStrat = {};
+  let totalFloatingPnl = 0;
+  for (const a of activeList) {
+    activeById[Number(a.row_num)] = a;
+    if (a.status === "Đang mở" && a.unrealized_pnl_usd !== null && a.unrealized_pnl_usd !== undefined) {
+      const val = Number(a.unrealized_pnl_usd);
+      totalFloatingPnl += val;
+      const stKey = String(a.strategy || "MANUAL").toUpperCase();
+      livePnlByStrat[stKey] = (livePnlByStrat[stKey] || 0) + val;
+    }
+  }
+
   const p = snap.performance || {};
+  const netRealized = Number(p.net_pnl_usd || 0);
+  const totalCombined = netRealized + totalFloatingPnl;
   $("perf-summary").innerHTML = `
     <div class="perf-tile"><span>Tổng lệnh / Đã đóng</span><strong class="mono">${p.total_orders || 0} / ${p.closed_orders || 0}</strong></div>
     <div class="perf-tile"><span>Win Rate</span><strong class="mono">${fmtNum(p.win_rate_pct, 1)}% (${p.wins || 0}W - ${p.losses || 0}L)</strong></div>
-    <div class="perf-tile"><span>Lãi / Lỗ ròng</span><strong class="mono ${clsSign(p.net_pnl_usd)}">${(p.net_pnl_usd || 0) >= 0 ? "+" : "-"}$${fmtNum(Math.abs(p.net_pnl_usd || 0), 2)}</strong></div>
-    <div class="perf-tile"><span>PF / Expectancy / MaxDD</span><strong class="mono">${fmtNum(p.profit_factor, 2)} | ${p.expectancy_usd >= 0 ? "+" : "-"}$${fmtNum(Math.abs(p.expectancy_usd || 0), 1)} | -$${fmtNum(p.max_drawdown_usd || 0, 0)}</strong></div>
+    <div class="perf-tile"><span>PnL tạm tính (Đang mở)</span><strong class="mono ${clsSign(totalFloatingPnl)}">${fmtSignedUsd(totalFloatingPnl)}</strong></div>
+    <div class="perf-tile"><span>Lãi / Lỗ ròng (Đã chốt / Tổng)</span><strong class="mono ${clsSign(totalCombined)}">${fmtSignedUsd(netRealized)} <small class="muted" style="font-size:11px;font-weight:500">(${fmtSignedUsd(totalCombined)})</small></strong></div>
+    <div class="perf-tile"><span>PF / Expectancy / MaxDD</span><strong class="mono">${fmtNum(p.profit_factor, 2)} | <span class="${clsSign(p.expectancy_usd)}">${fmtSignedUsd(p.expectancy_usd || 0)}</span> | -$${fmtNum(p.max_drawdown_usd || 0, 0)}</strong></div>
   `;
 
   // Render 5-Strategy Leaderboard Table
@@ -678,6 +704,16 @@ function renderJournalTab() {
               : r.closed_orders > 0
               ? `<span class="badge badge-neutral">Đang theo dõi</span>`
               : `<span class="muted">Chờ lệnh đóng</span>`;
+            const stCode = String(r.strategy || "").toUpperCase();
+            const liveStratPnl = livePnlByStrat[stCode];
+            const hasLiveStrat = r.open_orders > 0 && liveStratPnl !== undefined;
+            const realizedPnl = Number(r.net_pnl_usd || 0);
+            let pnlCellHtml = `<span class="${clsSign(realizedPnl)}"><strong>${fmtSignedUsd(realizedPnl)}</strong></span>`;
+            if (hasLiveStrat && r.closed_orders === 0) {
+              pnlCellHtml = `<span class="${clsSign(liveStratPnl)}"><strong>${fmtSignedUsd(liveStratPnl)}</strong></span><span class="pnl-live-tag">Live</span>`;
+            } else if (hasLiveStrat) {
+              pnlCellHtml = `<div class="stack-cell"><strong class="${clsSign(realizedPnl)}">${fmtSignedUsd(realizedPnl)}</strong><small class="${clsSign(liveStratPnl)}">${fmtSignedUsd(liveStratPnl)} <span class="pnl-live-tag">Live</span></small></div>`;
+            }
             return `
               <tr class="${isBest ? "selected" : ""}">
                 <td>${strategyBadgeHtml(r.strategy)} <span style="margin-left:6px">${escapeHtml(r.label)}</span></td>
@@ -691,8 +727,8 @@ function renderJournalTab() {
                   </div>
                 </td>
                 <td class="num mono">${fmtNum(r.profit_factor, 2)}</td>
-                <td class="num mono ${clsSign(r.expectancy_usd)}">${r.expectancy_usd >= 0 ? "+" : "-"}$${fmtNum(Math.abs(r.expectancy_usd || 0), 2)}</td>
-                <td class="num mono ${clsSign(r.net_pnl_usd)}">${r.net_pnl_usd >= 0 ? "+" : "-"}$${fmtNum(Math.abs(r.net_pnl_usd || 0), 2)}</td>
+                <td class="num mono ${clsSign(r.expectancy_usd)}">${fmtSignedUsd(r.expectancy_usd || 0)}</td>
+                <td class="num mono">${pnlCellHtml}</td>
                 <td>${rankHtml}</td>
               </tr>
             `;
@@ -728,8 +764,34 @@ function renderJournalTab() {
   }
 
   tbody.innerHTML = orders
-    .map(
-      (o) => `
+    .map((o) => {
+      const liveEval = activeById[Number(o.id)];
+      let exitHtml = fmtPrice(o.exit_price, o.symbol);
+      let pnlVal = o.pnl_usd;
+      let pnlHtml = `<span class="muted">--</span>`;
+      if (o.status === "Đang mở") {
+        let liveP = liveEval ? liveEval.live_price : state.livePrices[o.symbol];
+        let livePnl = liveEval ? liveEval.unrealized_pnl_usd : null;
+        let liveR = liveEval ? liveEval.unrealized_r : null;
+        if ((livePnl === null || livePnl === undefined) && liveP && o.capital_usd && o.entry > 0) {
+          const isShort = String(o.direction || "").toLowerCase().includes("short");
+          const move = isShort ? o.entry - liveP : liveP - o.entry;
+          livePnl = o.capital_usd * (move / o.entry) + Number(o.realized_partial_pnl || 0);
+          const slDist = Math.abs(o.entry - o.sl);
+          liveR = slDist > 0 ? move / slDist : null;
+        }
+        if (liveP) {
+          exitHtml = `<span class="muted" title="Giá Live hiện tại">${fmtPrice(liveP, o.symbol)}</span>`;
+        }
+        if (livePnl !== null && livePnl !== undefined) {
+          pnlVal = livePnl;
+          const rTxt = liveR !== null && liveR !== undefined ? ` (${liveR >= 0 ? "+" : ""}${fmtNum(liveR, 2)}R)` : "";
+          pnlHtml = `<strong class="${clsSign(livePnl)}">${fmtSignedUsd(livePnl)}</strong><span class="pnl-live-tag">Live</span><div class="muted" style="font-size:10.5px">${rTxt.trim()}</div>`;
+        }
+      } else if (pnlVal !== null && pnlVal !== undefined) {
+        pnlHtml = `<strong class="${clsSign(pnlVal)}">${fmtSignedUsd(pnlVal)}</strong>`;
+      }
+      return `
       <tr>
         <td class="mono muted">#${o.id}</td>
         <td class="mono muted">${escapeHtml(o.order_time)}</td>
@@ -742,15 +804,15 @@ function renderJournalTab() {
         <td class="num mono">${fmtPrice(o.sl, o.symbol)}</td>
         <td class="num mono muted">${fmtPrice(o.tp1, o.symbol)} / ${fmtPrice(o.tp2, o.symbol)}</td>
         <td class="num mono">${o.capital_usd ? "$" + fmtNum(o.capital_usd, 0) : "--"}</td>
-        <td class="num mono">${fmtPrice(o.exit_price, o.symbol)}</td>
-        <td class="num mono ${clsSign(o.pnl_usd)}">${o.pnl_usd !== null && o.pnl_usd !== undefined ? fmtNum(o.pnl_usd, 2) : "--"}</td>
+        <td class="num mono">${exitHtml}</td>
+        <td class="num mono ${clsSign(pnlVal)}">${pnlHtml}</td>
         <td>
           <button type="button" class="btn btn-secondary btn-sm" data-j-edit="${o.id}">Sửa</button>
           <button type="button" class="btn btn-danger btn-sm" data-j-del="${o.id}">Xóa</button>
         </td>
       </tr>
-    `
-    )
+    `;
+    })
     .join("");
 
   tbody.querySelectorAll("[data-j-edit]").forEach((b) => b.addEventListener("click", () => openEditOrderModal(Number(b.dataset.jEdit))));

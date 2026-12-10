@@ -870,9 +870,48 @@ body {
 }
 
 /* Semantic colors & badges */
-.pos { color: var(--bull); }
-.neg { color: var(--bear); }
-.warn { color: var(--amber); }
+.pos { color: var(--bull) !important; }
+.neg { color: var(--bear) !important; }
+.warn { color: var(--amber) !important; }
+
+.order-pnl-row {
+  margin-top: 7px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.order-pnl-row.pos {
+  background: rgba(34, 197, 139, 0.14);
+  border-color: rgba(34, 197, 139, 0.42);
+  color: var(--bull) !important;
+}
+
+.order-pnl-row.neg {
+  background: rgba(240, 93, 94, 0.14);
+  border-color: rgba(240, 93, 94, 0.42);
+  color: var(--bear) !important;
+}
+
+.pnl-live-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: rgba(76, 141, 246, 0.16);
+  color: #93c5fd;
+  vertical-align: middle;
+}
 
 .flash-up { animation: flashUp 400ms ease-out; }
 .flash-down { animation: flashDown 400ms ease-out; }
