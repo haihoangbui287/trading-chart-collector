@@ -700,8 +700,8 @@ function renderJournalTab(evaluatedActive) {
     <div class="perf-tile"><span>Tổng lệnh / Đã đóng</span><strong class="mono">${p.total_orders || 0} / ${p.closed_orders || 0}</strong></div>
     <div class="perf-tile"><span>Win Rate</span><strong class="mono">${fmtNum(p.win_rate_pct, 1)}% (${p.wins || 0}W - ${p.losses || 0}L)</strong></div>
     <div class="perf-tile"><span>PnL tạm tính (Đang mở)</span><strong class="mono ${clsSign(totalOpenPnl)}">${fmtSignedUsd(totalOpenPnl)}</strong></div>
-    <div class="perf-tile"><span>Lãi / Lỗ ròng (Đã chốt / Tổng)</span><strong class="mono ${clsSign(totalCombined)}">${fmtSignedUsd(netRealized)} <small class="muted" style="font-size:11px;font-weight:500">(${fmtSignedUsd(totalCombined)})</small></strong></div>
-    <div class="perf-tile"><span>PF / Expectancy / MaxDD</span><strong class="mono">${fmtNum(p.profit_factor, 2)} | <span class="${clsSign(p.expectancy_usd)}">${fmtSignedUsd(p.expectancy_usd || 0)}</span> | -$${fmtNum(p.max_drawdown_usd || 0, 0)}</strong></div>
+    <div class="perf-tile"><span>Lãi / Lỗ ròng (Đã chốt / Tổng)</span><strong class="mono"><span class="${clsSign(netRealized)}">${fmtSignedUsd(netRealized)}</span> <small class="${clsSign(totalCombined)}" style="font-size:11.5px;font-weight:600">(Tổng: ${fmtSignedUsd(totalCombined)})</small></strong></div>
+    <div class="perf-tile"><span>PF / Expectancy / MaxDD</span><strong class="mono">${fmtNum(p.profit_factor, 2)} <small style="display:block;font-size:11.5px;font-weight:500;margin-top:2px" class="muted">Exp <span class="${clsSign(p.expectancy_usd)}">${fmtSignedUsd(p.expectancy_usd || 0)}</span> · DD <span class="${Number(p.max_drawdown_usd || 0) > 0 ? "neg" : "muted"}">-$${fmtNum(p.max_drawdown_usd || 0, 0)}</span></small></strong></div>
   `;
 
   // Render 5-Strategy Leaderboard Table
