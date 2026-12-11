@@ -524,30 +524,64 @@ function renderOrdersAndHeat() {
 
   const active = (snap.active_orders || []).map(evaluateOrderClientSide);
   let openRisk = 0;
+  let openNotional = 0;
+  let pendingNotional = 0;
   let totalPnl = 0;
+  let unbankedPnl = 0;
   let openCnt = 0;
   let pendingCnt = 0;
 
   for (const o of active) {
+    const cap = Number(o.capital_usd || 0);
     if (o.status === "Đang mở") {
       openCnt++;
+      openNotional += cap;
       if (o.capital_usd && o.entry > 0) {
         openRisk += (o.capital_usd * Math.abs(o.entry - o.sl)) / o.entry;
       }
       if (o.unrealized_pnl_usd !== null && o.unrealized_pnl_usd !== undefined) {
-        totalPnl += o.unrealized_pnl_usd;
+        const val = Number(o.unrealized_pnl_usd);
+        const banked = o.tp1_hit ? Number(o.realized_partial_pnl || 0) : 0;
+        totalPnl += val;
+        unbankedPnl += val - banked;
       }
     } else if (o.status === "Chờ khớp") {
       pendingCnt++;
+      pendingNotional += cap;
     }
   }
 
   const maxRisk = Number((snap.portfolio_heat && snap.portfolio_heat.max_risk_usd) || 1000);
   const heatPct = (openRisk / maxRisk) * 100;
+  const pSummary = snap.performance || {};
+  const netRealized = Number(pSummary.net_pnl_usd || 0);
+  const totalCombined = netRealized + unbankedPnl;
+  const bankedOpen = totalPnl - unbankedPnl;
+
   $("heat-risk").textContent = `$${fmtNum(openRisk, 2)}`;
+  if ($("heat-risk-sub")) $("heat-risk-sub").textContent = `Hạn mức $${fmtNum(maxRisk, 0)}`;
+  if ($("heat-notional")) {
+    $("heat-notional").textContent = `$${fmtNum(openNotional, 0)}`;
+  }
+  if ($("heat-notional-sub")) {
+    $("heat-notional-sub").textContent = `Chờ: $${fmtNum(pendingNotional, 0)} · Tổng: $${fmtNum(openNotional + pendingNotional, 0)}`;
+  }
+
   const pnlEl = $("heat-pnl");
-  pnlEl.textContent = `${totalPnl >= 0 ? "+" : "-"}$${fmtNum(Math.abs(totalPnl), 2)}`;
-  pnlEl.className = `mono big-num ${clsSign(totalPnl)}`;
+  pnlEl.textContent = fmtSignedUsd(unbankedPnl);
+  pnlEl.className = `mono big-num ${clsSign(unbankedPnl)}`;
+  if ($("heat-pnl-sub")) {
+    $("heat-pnl-sub").textContent = bankedOpen > 0 ? `Cộng TP1 đang giữ: ${fmtSignedUsd(totalPnl)}` : "Phần đang mở (chưa chốt)";
+  }
+
+  if ($("heat-total-pnl")) {
+    const tEl = $("heat-total-pnl");
+    tEl.textContent = fmtSignedUsd(totalCombined);
+    tEl.className = `mono big-num ${clsSign(totalCombined)}`;
+  }
+  if ($("heat-total-pnl-sub")) {
+    $("heat-total-pnl-sub").textContent = `Đã chốt: ${fmtSignedUsd(netRealized)}`;
+  }
 
   const fill = $("heat-fill");
   fill.style.width = `${Math.min(100, heatPct)}%`;
@@ -696,12 +730,16 @@ function renderJournalTab(evaluatedActive) {
   const p = snap.performance || {};
   const netRealized = Number(p.net_pnl_usd || 0);
   const totalCombined = netRealized + unbankedFloatingPnl;
+  const bankedInOpen = totalOpenPnl - unbankedFloatingPnl;
+  const openSubHtml = bankedInOpen > 0
+    ? `<small class="perf-sub muted">Cả TP1 đang giữ: <span class="${clsSign(totalOpenPnl)}">${fmtSignedUsd(totalOpenPnl)}</span></small>`
+    : `<small class="perf-sub muted">Chưa tính phần đã chốt</small>`;
   $("perf-summary").innerHTML = `
     <div class="perf-tile"><span>Tổng lệnh / Đã đóng</span><strong class="mono">${p.total_orders || 0} / ${p.closed_orders || 0}</strong></div>
     <div class="perf-tile"><span>Win Rate</span><strong class="mono">${fmtNum(p.win_rate_pct, 1)}% (${p.wins || 0}W - ${p.losses || 0}L)</strong></div>
-    <div class="perf-tile"><span>PnL tạm tính (Đang mở)</span><strong class="mono ${clsSign(totalOpenPnl)}">${fmtSignedUsd(totalOpenPnl)}</strong></div>
-    <div class="perf-tile"><span>Lãi / Lỗ ròng (Đã chốt / Tổng)</span><strong class="mono"><span class="${clsSign(netRealized)}">${fmtSignedUsd(netRealized)}</span> <small class="${clsSign(totalCombined)}" style="font-size:11.5px;font-weight:600">(Tổng: ${fmtSignedUsd(totalCombined)})</small></strong></div>
-    <div class="perf-tile"><span>PF / Expectancy / MaxDD</span><strong class="mono">${fmtNum(p.profit_factor, 2)} <small style="display:block;font-size:11.5px;font-weight:500;margin-top:2px" class="muted">Exp <span class="${clsSign(p.expectancy_usd)}">${fmtSignedUsd(p.expectancy_usd || 0)}</span> · DD <span class="${Number(p.max_drawdown_usd || 0) > 0 ? "neg" : "muted"}">-$${fmtNum(p.max_drawdown_usd || 0, 0)}</span></small></strong></div>
+    <div class="perf-tile"><span>PnL đang chạy (Chưa chốt)</span><strong class="mono ${clsSign(unbankedFloatingPnl)}">${fmtSignedUsd(unbankedFloatingPnl)}</strong>${openSubHtml}</div>
+    <div class="perf-tile"><span>Lãi / Lỗ ròng (Đã chốt + Mở)</span><strong class="mono ${clsSign(netRealized)}">${fmtSignedUsd(netRealized)}</strong><small class="perf-sub">Tổng ròng: <strong class="mono ${clsSign(totalCombined)}" style="display:inline;font-size:12px">${fmtSignedUsd(totalCombined)}</strong></small></div>
+    <div class="perf-tile"><span>PF / Expectancy / MaxDD</span><strong class="mono">${fmtNum(p.profit_factor, 2)}</strong><small class="perf-sub muted">Exp <span class="${clsSign(p.expectancy_usd)}">${fmtSignedUsd(p.expectancy_usd || 0)}</span> · DD <span class="${Number(p.max_drawdown_usd || 0) > 0 ? "neg" : "muted"}">-$${fmtNum(p.max_drawdown_usd || 0, 0)}</span></small></div>
   `;
 
   // Render 5-Strategy Leaderboard Table

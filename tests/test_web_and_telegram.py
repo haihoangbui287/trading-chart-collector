@@ -203,6 +203,8 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertEqual(len(data["active_orders"]), 1)
             self.assertGreater(data["active_orders"][0]["unrealized_pnl_usd"], 0.0)
             self.assertGreater(data["portfolio_heat"]["open_risk_usd"], 0.0)
+            self.assertEqual(data["portfolio_heat"]["open_notional_usd"], 2000.0)
+            self.assertEqual(data["portfolio_heat"]["total_notional_usd"], 2000.0)
 
             # Close the order -> auto-calculates realized PnL
             r_patch = client.patch(

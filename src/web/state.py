@@ -1163,17 +1163,22 @@ class MarketStateService:
 
             total_risk = 0.0
             total_unreal_pnl = 0.0
+            open_notional = 0.0
+            pending_notional = 0.0
             open_cnt = 0
             pending_cnt = 0
             for o in active_orders:
+                cap = float(o.capital_usd or 0.0)
                 if o.status == "Đang mở":
                     open_cnt += 1
+                    open_notional += cap
                     if o.capital_usd and o.entry > 0:
                         total_risk += o.capital_usd * abs(o.entry - o.sl) / o.entry
                     if o.unrealized_pnl_usd is not None:
                         total_unreal_pnl += o.unrealized_pnl_usd
                 elif o.status == "Chờ khớp":
                     pending_cnt += 1
+                    pending_notional += cap
 
             # Attach market_state and compact 24-bar 1H sparkline closes per asset
             market_states: dict[str, str] = {}
@@ -1239,6 +1244,9 @@ class MarketStateService:
                     "open_risk_usd": round(total_risk, 2),
                     "max_risk_usd": max_heat_usd,
                     "heat_pct": round((total_risk / max_heat_usd) * 100.0, 1),
+                    "open_notional_usd": round(open_notional, 2),
+                    "pending_notional_usd": round(pending_notional, 2),
+                    "total_notional_usd": round(open_notional + pending_notional, 2),
                     "unrealized_pnl_usd": round(total_unreal_pnl, 2),
                     "open_count": open_cnt,
                     "pending_count": pending_cnt,
@@ -1330,6 +1338,7 @@ class MarketStateService:
         heat = snap["portfolio_heat"]
         lines.append(
             f"- Portfolio Heat: ${heat['open_risk_usd']:.2f} / ${heat['max_risk_usd']:.0f} ({heat['heat_pct']:.1f}%) | "
+            f"Tổng vị thế mở: ${heat.get('open_notional_usd', 0):,.0f} (Chờ: ${heat.get('pending_notional_usd', 0):,.0f}) | "
             f"PnL tạm tính: ${heat['unrealized_pnl_usd']:+.2f} | Mở: {heat['open_count']}, Chờ: {heat['pending_count']}"
         )
         for o in snap.get("active_orders", []):

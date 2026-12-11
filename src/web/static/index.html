@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261211b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261211c" />
 </head>
 <body>
   <header class="topbar">
@@ -317,12 +317,24 @@
         </div>
         <div class="heat-metrics">
           <div>
-            <span class="muted">Rủi ro mở</span>
+            <span class="muted">Rủi ro mở (SL)</span>
             <strong class="mono big-num" id="heat-risk">$0.00</strong>
+            <small class="heat-sub mono" id="heat-risk-sub">Hạn mức $1,000</small>
           </div>
           <div>
-            <span class="muted">PnL tạm tính</span>
+            <span class="muted">Tổng vị thế (Vốn)</span>
+            <strong class="mono big-num" id="heat-notional">$0</strong>
+            <small class="heat-sub mono" id="heat-notional-sub">Chờ: $0 | Tổng: $0</small>
+          </div>
+          <div>
+            <span class="muted">PnL đang chạy</span>
             <strong class="mono big-num" id="heat-pnl">$0.00</strong>
+            <small class="heat-sub mono" id="heat-pnl-sub">Chưa chốt</small>
+          </div>
+          <div>
+            <span class="muted">Tổng PnL (Chốt + Mở)</span>
+            <strong class="mono big-num" id="heat-total-pnl">$0.00</strong>
+            <small class="heat-sub mono" id="heat-total-pnl-sub">Đã chốt: $0.00</small>
           </div>
         </div>
         <div class="heat-track" aria-label="Mức sử dụng hạn mức rủi ro">
@@ -494,6 +506,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261211b"></script>
+  <script src="/static/app.js?v=20261211c"></script>
 </body>
 </html>

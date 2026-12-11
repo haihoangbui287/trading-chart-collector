@@ -285,6 +285,8 @@ def format_orders_html(orders: list[ActiveOrderStatus], updated_at_local: str) -
 
     total_pnl = 0.0
     total_risk = 0.0
+    open_notional = 0.0
+    pending_notional = 0.0
     open_cnt = 0
     pending_cnt = 0
     lines = [f"📋 <b>LỆNH ĐANG MỞ &amp; CHỜ KHỚP ({_esc(updated_at_local)} GMT+7)</b>", ""]
@@ -293,6 +295,7 @@ def format_orders_html(orders: list[ActiveOrderStatus], updated_at_local: str) -
         dec = 0 if o.symbol == "FPT" else 2
         if o.status == "Đang mở":
             open_cnt += 1
+            open_notional += float(o.capital_usd or 0.0)
             if o.unrealized_pnl_usd is not None:
                 total_pnl += o.unrealized_pnl_usd
             if o.capital_usd and o.entry > 0:
@@ -308,6 +311,7 @@ def format_orders_html(orders: list[ActiveOrderStatus], updated_at_local: str) -
             )
         else:
             pending_cnt += 1
+            pending_notional += float(o.capital_usd or 0.0)
             lines.append(
                 f"⏳ <b>{_esc(o.symbol)}</b> ({_esc(o.timeframe)}) {_esc(o.direction)} [Chờ khớp]\n"
                 f"   Live: <code>{_fmt_num(o.live_price, dec)}</code> | Entry: {_fmt_num(o.entry, dec)} | SL: {_fmt_num(o.sl, dec)}\n"
@@ -320,6 +324,7 @@ def format_orders_html(orders: list[ActiveOrderStatus], updated_at_local: str) -
     lines.append("")
     lines.append(
         f"🔥 <b>Portfolio Heat:</b> ${total_risk:,.2f} / ${max_heat:,.0f} ({heat_pct:.1f}% — {heat_badge})\n"
+        f"💼 <b>Tổng vị thế mở:</b> ${open_notional:,.0f} (Chờ: ${pending_notional:,.0f} | Tổng: ${open_notional + pending_notional:,.0f})\n"
         f"💰 <b>Tổng PnL mở:</b> ${total_pnl:+,.2f} | Mở: {open_cnt} | Chờ: {pending_cnt}"
     )
     return "\n".join(lines)
