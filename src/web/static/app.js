@@ -564,14 +564,14 @@ function renderOrdersAndHeat() {
     $("heat-notional").textContent = `$${fmtNum(openNotional, 0)}`;
   }
   if ($("heat-notional-sub")) {
-    $("heat-notional-sub").textContent = `Chờ: $${fmtNum(pendingNotional, 0)} · Tổng: $${fmtNum(openNotional + pendingNotional, 0)}`;
+    $("heat-notional-sub").textContent = `Chờ $${fmtNum(pendingNotional, 0)} · Tổng $${fmtNum(openNotional + pendingNotional, 0)}`;
   }
 
   const pnlEl = $("heat-pnl");
   pnlEl.textContent = fmtSignedUsd(unbankedPnl);
   pnlEl.className = `mono big-num ${clsSign(unbankedPnl)}`;
   if ($("heat-pnl-sub")) {
-    $("heat-pnl-sub").textContent = bankedOpen > 0 ? `Cộng TP1 đang giữ: ${fmtSignedUsd(totalPnl)}` : "Phần đang mở (chưa chốt)";
+    $("heat-pnl-sub").textContent = bankedOpen > 0 ? `Gồm TP1: ${fmtSignedUsd(totalPnl)}` : "Chưa chốt";
   }
 
   if ($("heat-total-pnl")) {

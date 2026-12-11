@@ -1004,9 +1004,11 @@ body {
 .heat-sub {
   display: block;
   font-size: 10.5px;
+  line-height: 1.35;
   color: var(--muted);
-  margin-top: 2px;
-  white-space: nowrap;
+  margin-top: 3px;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 /* Right Rail */
@@ -1039,9 +1041,27 @@ body {
 
 .heat-metrics {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-bottom: 9px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.heat-metrics > div {
+  min-width: 0;
+  background: var(--canvas);
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  padding: 7px 9px;
+}
+
+.heat-metrics > div > span.muted {
+  display: block;
+  font-size: 11px;
+  line-height: 1.25;
+}
+
+.heat-metrics .big-num {
+  font-size: 16px;
 }
 
 .big-num {
