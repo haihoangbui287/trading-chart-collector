@@ -251,6 +251,18 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertAlmostEqual(mid["capital_usd"], 1000.0, places=2)
             self.assertAlmostEqual(mid["realized_partial_pnl"], 80.0, places=2)
 
+            # Mid-trade TP1 accounting & alert suppression while waiting for TP2
+            mid_perf = store.summarize_performance()
+            self.assertEqual(mid_perf.closed_orders, 1)
+            self.assertEqual(mid_perf.wins, 1)
+            self.assertAlmostEqual(mid_perf.net_pnl_usd, 80.0, places=2)
+            mid_active = store.evaluate_active({"NVDA": 136.0})
+            self.assertTrue(mid_active[0].tp1_hit)
+            self.assertAlmostEqual(mid_active[0].realized_partial_pnl, 80.0, places=2)
+            self.assertIsNotNone(mid_active[0].unrealized_r)
+            self.assertGreater(mid_active[0].unrealized_r, 1.0)
+            self.assertIsNone(AlertDeduplicator.classify_order_alert(mid_active[0]))
+
             # Hit TP2 -> closes remaining 50% ($1000 cap -> +$160), total PnL = $240
             ev_tp2 = store.process_live_executions({"NVDA": 145.0})
             self.assertEqual(len(ev_tp2), 1)

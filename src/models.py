@@ -177,6 +177,8 @@ class ActiveOrderStatus:
     dist_to_tp2_pct: float | None
     alert: str
     strategy: str = ""
+    tp1_hit: bool = False
+    realized_partial_pnl: float = 0.0
 
 
 @dataclass

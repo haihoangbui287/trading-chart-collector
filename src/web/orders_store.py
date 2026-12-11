@@ -456,6 +456,7 @@ class OrdersStore:
             is_short = "short" in direction.lower()
             tp1_hit = bool(o.get("tp1_hit"))
             partial_pnl = float(o.get("realized_partial_pnl") or 0.0)
+            strat_code = normalize_strategy_code(o.get("strategy"), direction, str(o.get("note") or ""), bool(o.get("is_auto")))
             unreal_pnl: float | None = None
             unreal_r: float | None = None
             dist_entry: float | None = None
@@ -471,8 +472,12 @@ class OrdersStore:
                     raw_move = (entry - live) if is_short else (live - entry)
                     if capital is not None:
                         unreal_pnl = partial_pnl + capital * (raw_move / entry)
-                    if sl_dist > 0:
-                        unreal_r = raw_move / sl_dist
+                    ref_r_dist = sl_dist
+                    if ref_r_dist <= 1e-9 and tp1 is not None and abs(tp1 - entry) > 0:
+                        tp1_r_mult = 1.0 if strat_code in CORE_FIVE_STRATEGIES else 1.5
+                        ref_r_dist = abs(tp1 - entry) / tp1_r_mult
+                    if ref_r_dist > 0:
+                        unreal_r = raw_move / ref_r_dist
                     dist_sl = ((sl - live) / live * 100.0) if is_short else ((live - sl) / live * 100.0)
                     if tp1 is not None:
                         dist_tp1 = ((live - tp1) / live * 100.0) if is_short else ((tp1 - live) / live * 100.0)
@@ -516,7 +521,9 @@ class OrdersStore:
                     dist_to_tp1_pct=dist_tp1,
                     dist_to_tp2_pct=dist_tp2,
                     alert=alert,
-                    strategy=normalize_strategy_code(o.get("strategy"), direction, str(o.get("note") or ""), bool(o.get("is_auto"))),
+                    strategy=strat_code,
+                    tp1_hit=tp1_hit,
+                    realized_partial_pnl=round(partial_pnl, 2),
                 )
             )
         return results
@@ -558,6 +565,36 @@ class OrdersStore:
                 open_orders += 1
                 bucket["open"] += 1
                 sbucket["open"] += 1
+                partial_banked = float(o.get("realized_partial_pnl") or 0.0)
+                if bool(o.get("tp1_hit")) and abs(partial_banked) > 0:
+                    # 50% profit is already realized in cash at TP1 and SL is locked at Breakeven:
+                    # record it immediately in realized PnL & win stats (no double-count when fully closed later).
+                    bucket["closed"] += 1
+                    bucket["net_pnl"] += partial_banked
+                    sbucket["closed"] += 1
+                    sbucket["net_pnl"] += partial_banked
+                    if partial_banked > 0:
+                        bucket["wins"] += 1
+                        sbucket["wins"] += 1
+                        sbucket["gp"] += partial_banked
+                    elif partial_banked < 0:
+                        bucket["losses"] += 1
+                        sbucket["losses"] += 1
+                        sbucket["gl"] += partial_banked
+                    closed_trades.append(
+                        ClosedTradeSummary(
+                            order_time=str(o["order_time"]),
+                            symbol=sym,
+                            timeframe=str(o["timeframe"]),
+                            direction=str(o["direction"]),
+                            entry=float(o["entry"]),
+                            exit_price=float(o["tp1"]) if o.get("tp1") is not None else float(o["entry"]),
+                            pnl_usd=round(partial_banked, 2),
+                            status="Đã chốt 50% TP1 (SL=BE)",
+                            note=str(o["note"] or ""),
+                            strategy=strat,
+                        )
+                    )
                 continue
             if status == "Chờ khớp":
                 pending_orders += 1

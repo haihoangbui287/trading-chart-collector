@@ -452,6 +452,8 @@ function evaluateOrderClientSide(order) {
   const isShort = String(order.direction || "").toLowerCase().includes("short");
   const distEntry = ((live - order.entry) / order.entry) * 100;
   const slDist = Math.abs(order.sl - order.entry);
+  const tp1Hit = Boolean(order.tp1_hit);
+  const partialPnl = Number(order.realized_partial_pnl || 0);
   let unrealPnl = order.unrealized_pnl_usd;
   let unrealR = order.unrealized_r;
   let distSl = order.dist_to_sl_pct;
@@ -461,13 +463,23 @@ function evaluateOrderClientSide(order) {
 
   if (order.status === "Đang mở") {
     const move = isShort ? order.entry - live : live - order.entry;
-    if (order.capital_usd) unrealPnl = order.capital_usd * (move / order.entry);
-    if (slDist > 0) unrealR = move / slDist;
+    if (order.capital_usd) unrealPnl = partialPnl + order.capital_usd * (move / order.entry);
+    let refDist = slDist;
+    if (refDist <= 1e-9 && order.tp1) {
+      const stCode = String(order.strategy || "").toUpperCase();
+      const mult = ["SFP", "PULLBACK", "VCP", "MEAN_REV", "ORDERFLOW"].includes(stCode) ? 1.0 : 1.5;
+      refDist = Math.abs(order.tp1 - order.entry) / mult;
+    }
+    if (refDist > 0) unrealR = move / refDist;
     distSl = isShort ? ((order.sl - live) / live) * 100 : ((live - order.sl) / live) * 100;
     if (order.tp1) distTp1 = isShort ? ((live - order.tp1) / live) * 100 : ((order.tp1 - live) / live) * 100;
     if (order.tp2) distTp2 = isShort ? ((live - order.tp2) / live) * 100 : ((order.tp2 - live) / live) * 100;
 
-    if (distSl <= 0) alert = "CẢNH BÁO: Giá đã chạm/vượt SL!";
+    if (tp1Hit) {
+      if (distSl <= 0) alert = "CẢNH BÁO: Giá chạm mức Hòa vốn (BE)!";
+      else if (distTp2 !== null && distTp2 !== undefined && distTp2 <= 0) alert = "TÍN HIỆU: Đã chạm vùng TP2!";
+      else alert = `✓ Đã chốt 50% TP1 (+$${fmtNum(partialPnl, 2)}) · SL Hòa vốn`;
+    } else if (distSl <= 0) alert = "CẢNH BÁO: Giá đã chạm/vượt SL!";
     else if (distSl <= 1.5) alert = `Cảnh báo: Chỉ cách SL ${distSl.toFixed(2)}%`;
     else if (distTp2 !== null && distTp2 !== undefined && distTp2 <= 0) alert = "TÍN HIỆU: Đã chạm vùng TP2!";
     else if (distTp1 !== null && distTp1 !== undefined && distTp1 <= 0) alert = "TÍN HIỆU: Đã chạm vùng TP1 (Chốt 50% + BE)";
@@ -578,7 +590,10 @@ function renderOrdersAndHeat() {
           <div class="order-item ${alertCls}">
             <div class="order-top">
               <strong>${escapeHtml(o.symbol)} <span class="muted">(${escapeHtml(o.timeframe)})</span></strong>
-              <span class="badge ${o.status === "Đang mở" ? "badge-accent" : "badge-amber"}">${escapeHtml(o.status)}</span>
+              <div>
+                <span class="badge ${o.status === "Đang mở" ? "badge-accent" : "badge-amber"}">${escapeHtml(o.status)}</span>
+                ${o.tp1_hit ? `<span class="badge badge-bull" style="margin-left:4px" title="Đã chốt 50% TP1 và dời SL về Hòa vốn">✓ TP1 50% · BE</span>` : ""}
+              </div>
             </div>
             <div class="order-meta">${strategyBadgeHtml(o.strategy)} <span style="margin-left:4px">${escapeHtml(o.direction)}</span></div>
             <div class="order-grid mono">
@@ -660,25 +675,31 @@ function renderJournalTab(evaluatedActive) {
     ? evaluatedActive
     : (snap.active_orders || []).map(evaluateOrderClientSide);
   const activeById = {};
-  const livePnlByStrat = {};
-  let totalFloatingPnl = 0;
+  const liveUnbankedByStrat = {};
+  const liveTotalByStrat = {};
+  let totalOpenPnl = 0;
+  let unbankedFloatingPnl = 0;
   for (const a of activeList) {
     activeById[Number(a.row_num)] = a;
     if (a.status === "Đang mở" && a.unrealized_pnl_usd !== null && a.unrealized_pnl_usd !== undefined) {
       const val = Number(a.unrealized_pnl_usd);
-      totalFloatingPnl += val;
+      const banked = a.tp1_hit ? Number(a.realized_partial_pnl || 0) : 0;
+      const runnerVal = val - banked;
+      totalOpenPnl += val;
+      unbankedFloatingPnl += runnerVal;
       const stKey = String(a.strategy || "MANUAL").toUpperCase();
-      livePnlByStrat[stKey] = (livePnlByStrat[stKey] || 0) + val;
+      liveTotalByStrat[stKey] = (liveTotalByStrat[stKey] || 0) + val;
+      liveUnbankedByStrat[stKey] = (liveUnbankedByStrat[stKey] || 0) + runnerVal;
     }
   }
 
   const p = snap.performance || {};
   const netRealized = Number(p.net_pnl_usd || 0);
-  const totalCombined = netRealized + totalFloatingPnl;
+  const totalCombined = netRealized + unbankedFloatingPnl;
   $("perf-summary").innerHTML = `
     <div class="perf-tile"><span>Tổng lệnh / Đã đóng</span><strong class="mono">${p.total_orders || 0} / ${p.closed_orders || 0}</strong></div>
     <div class="perf-tile"><span>Win Rate</span><strong class="mono">${fmtNum(p.win_rate_pct, 1)}% (${p.wins || 0}W - ${p.losses || 0}L)</strong></div>
-    <div class="perf-tile"><span>PnL tạm tính (Đang mở)</span><strong class="mono ${clsSign(totalFloatingPnl)}">${fmtSignedUsd(totalFloatingPnl)}</strong></div>
+    <div class="perf-tile"><span>PnL tạm tính (Đang mở)</span><strong class="mono ${clsSign(totalOpenPnl)}">${fmtSignedUsd(totalOpenPnl)}</strong></div>
     <div class="perf-tile"><span>Lãi / Lỗ ròng (Đã chốt / Tổng)</span><strong class="mono ${clsSign(totalCombined)}">${fmtSignedUsd(netRealized)} <small class="muted" style="font-size:11px;font-weight:500">(${fmtSignedUsd(totalCombined)})</small></strong></div>
     <div class="perf-tile"><span>PF / Expectancy / MaxDD</span><strong class="mono">${fmtNum(p.profit_factor, 2)} | <span class="${clsSign(p.expectancy_usd)}">${fmtSignedUsd(p.expectancy_usd || 0)}</span> | -$${fmtNum(p.max_drawdown_usd || 0, 0)}</strong></div>
   `;
@@ -706,14 +727,15 @@ function renderJournalTab(evaluatedActive) {
               ? `<span class="badge badge-neutral">Đang theo dõi</span>`
               : `<span class="muted">Chờ lệnh đóng</span>`;
             const stCode = String(r.strategy || "").toUpperCase();
-            const liveStratPnl = livePnlByStrat[stCode];
-            const hasLiveStrat = r.open_orders > 0 && liveStratPnl !== undefined;
+            const liveTotalPnl = liveTotalByStrat[stCode];
+            const liveRunnerPnl = liveUnbankedByStrat[stCode];
+            const hasLiveStrat = r.open_orders > 0 && liveTotalPnl !== undefined;
             const realizedPnl = Number(r.net_pnl_usd || 0);
             let pnlCellHtml = `<span class="${clsSign(realizedPnl)}"><strong>${fmtSignedUsd(realizedPnl)}</strong></span>`;
             if (hasLiveStrat && r.closed_orders === 0) {
-              pnlCellHtml = `<span class="${clsSign(liveStratPnl)}"><strong>${fmtSignedUsd(liveStratPnl)}</strong></span><span class="pnl-live-tag">Live</span>`;
-            } else if (hasLiveStrat) {
-              pnlCellHtml = `<div class="stack-cell"><strong class="${clsSign(realizedPnl)}">${fmtSignedUsd(realizedPnl)}</strong><small class="${clsSign(liveStratPnl)}">${fmtSignedUsd(liveStratPnl)} <span class="pnl-live-tag">Live</span></small></div>`;
+              pnlCellHtml = `<span class="${clsSign(liveTotalPnl)}"><strong>${fmtSignedUsd(liveTotalPnl)}</strong></span><span class="pnl-live-tag">Live</span>`;
+            } else if (hasLiveStrat && liveRunnerPnl !== undefined) {
+              pnlCellHtml = `<div class="stack-cell"><strong class="${clsSign(realizedPnl)}">${fmtSignedUsd(realizedPnl)}</strong><small class="${clsSign(liveRunnerPnl)}">${fmtSignedUsd(liveRunnerPnl)} <span class="pnl-live-tag">Live</span></small></div>`;
             }
             return `
               <tr class="${isBest ? "selected" : ""}">
@@ -787,11 +809,17 @@ function renderJournalTab(evaluatedActive) {
         if (livePnl !== null && livePnl !== undefined) {
           pnlVal = livePnl;
           const rTxt = liveR !== null && liveR !== undefined ? ` (${liveR >= 0 ? "+" : ""}${fmtNum(liveR, 2)}R)` : "";
-          pnlHtml = `<strong class="${clsSign(livePnl)}">${fmtSignedUsd(livePnl)}</strong><span class="pnl-live-tag">Live</span><div class="muted" style="font-size:10.5px">${rTxt.trim()}</div>`;
+          const lockedTxt = Boolean(o.tp1_hit) && Number(o.realized_partial_pnl || 0) !== 0
+            ? `<div class="pos" style="font-size:10.5px">Đã khóa TP1: ${fmtSignedUsd(o.realized_partial_pnl)}</div>`
+            : "";
+          pnlHtml = `<strong class="${clsSign(livePnl)}">${fmtSignedUsd(livePnl)}</strong><span class="pnl-live-tag">Live</span><div class="muted" style="font-size:10.5px">${rTxt.trim()}</div>${lockedTxt}`;
         }
       } else if (pnlVal !== null && pnlVal !== undefined) {
         pnlHtml = `<strong class="${clsSign(pnlVal)}">${fmtSignedUsd(pnlVal)}</strong>`;
       }
+      const tp1BadgeHtml = o.status === "Đang mở" && Boolean(o.tp1_hit)
+        ? `<span class="badge badge-bull" style="margin-left:4px" title="Đã chốt 50% tại TP1 và dời SL về Hòa vốn">TP1 50%</span>`
+        : "";
       return `
       <tr>
         <td class="mono muted">#${o.id}</td>
@@ -800,7 +828,7 @@ function renderJournalTab(evaluatedActive) {
         <td>${strategyBadgeHtml(o.strategy)}</td>
         <td class="mono">${escapeHtml(o.timeframe)}</td>
         <td>${escapeHtml(o.direction)}</td>
-        <td><span class="badge ${o.status === "Đang mở" ? "badge-accent" : o.status === "Chốt lời" ? "badge-bull" : o.status === "Cắt lỗ" ? "badge-bear" : "badge-neutral"}">${escapeHtml(o.status)}</span></td>
+        <td><span class="badge ${o.status === "Đang mở" ? "badge-accent" : o.status === "Chốt lời" ? "badge-bull" : o.status === "Cắt lỗ" ? "badge-bear" : "badge-neutral"}">${escapeHtml(o.status)}</span>${tp1BadgeHtml}</td>
         <td class="num mono">${fmtPrice(o.entry, o.symbol)}</td>
         <td class="num mono">${fmtPrice(o.sl, o.symbol)}</td>
         <td class="num mono muted">${fmtPrice(o.tp1, o.symbol)} / ${fmtPrice(o.tp2, o.symbol)}</td>

@@ -72,13 +72,14 @@ class AlertDeduplicator:
         if order.live_price is None:
             return None
         if order.status == "Đang mở":
+            already_tp1 = bool(getattr(order, "tp1_hit", False)) or ("TP1 đã chốt" in str(order.alert or ""))
             if order.dist_to_sl_pct is not None and order.dist_to_sl_pct <= 0.0:
                 return "HIT_SL"
-            if order.dist_to_sl_pct is not None and order.dist_to_sl_pct <= 1.5:
+            if (not already_tp1) and order.dist_to_sl_pct is not None and order.dist_to_sl_pct <= 1.5:
                 return "NEAR_SL"
             if order.dist_to_tp2_pct is not None and order.dist_to_tp2_pct <= 0.0:
                 return "HIT_TP2"
-            if order.dist_to_tp1_pct is not None and order.dist_to_tp1_pct <= 0.0:
+            if (not already_tp1) and order.dist_to_tp1_pct is not None and order.dist_to_tp1_pct <= 0.0:
                 return "HIT_TP1"
             return None
         if order.status == "Chờ khớp":
