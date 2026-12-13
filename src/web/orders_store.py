@@ -862,6 +862,55 @@ class OrdersStore:
             detail=detail,
         )
 
+    def trail_open_order_sl(
+        self,
+        order_id: int,
+        new_sl: float,
+        detail: str,
+        anchor_price: float | None = None,
+    ) -> dict[str, Any] | None:
+        """Tighten SL on an open TP1-hit trend order without ever moving SL backward."""
+        existing = self.get_order(order_id)
+        if not existing or existing.get("status") != "Đang mở" or not bool(existing.get("tp1_hit")):
+            return None
+        sym = str(existing["symbol"]).upper()
+        dec = 0 if sym == "FPT" else 2
+        old_sl = float(existing["sl"])
+        rounded_sl = round(float(new_sl), dec)
+        if new_sl <= 0 or rounded_sl <= 0:
+            return None
+        is_short = "short" in str(existing.get("direction") or "").lower()
+        if (not is_short and rounded_sl <= old_sl) or (is_short and rounded_sl >= old_sl):
+            return None
+
+        tz = ZoneInfo(self.timezone_name)
+        now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M")
+        note = str(existing.get("note") or "").strip()
+        tag = f"[Trailing SL {old_sl:.{dec}f}->{rounded_sl:.{dec}f} lúc {now_str}]"
+        new_note = f"{note} {tag}".strip()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE orders
+                SET sl = ?, note = ?
+                WHERE id = ? AND status = 'Đang mở' AND tp1_hit = 1
+                """,
+                (rounded_sl, new_note, order_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+
+        event_price = round(float(anchor_price) if anchor_price else rounded_sl, dec)
+        return self.record_execution_event(
+            order_id=order_id,
+            symbol=sym,
+            event_type="AUTO_TRAIL_TREND_SL",
+            price=event_price,
+            pnl_usd=None,
+            detail=detail,
+        )
+
     def process_live_executions(self, live_prices: dict[str, float]) -> list[dict[str, Any]]:
         """Auto-fill pending orders, take 50% + move SL to BE at TP1, and close at TP2/SL."""
         if not live_prices:

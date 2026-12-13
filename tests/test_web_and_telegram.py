@@ -15,12 +15,14 @@ from src.telegram.bot import (
     format_strategy_leaderboard_html,
 )
 from src.web.bot_strategy import (
+    PORTFOLIO_ALLOCATION_10K,
     assess_portfolio_context,
     compute_five_strategy_levels,
     compute_short_tf_levels,
     evaluate_asset_filters,
     evaluate_btc_spot_dca,
     evaluate_open_soft_sl,
+    evaluate_open_trend_trailing,
     evaluate_pending_trailing,
     scan_five_strategies,
 )
@@ -804,7 +806,7 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertEqual(sigs_1w[0]["timeframe"], "1W")
         self.assertEqual(sigs_1w[0]["timeframe_note"], "Khung Tuần (1W)")
         self.assertLessEqual(sigs_1w[0]["capital_usd"], 400.0)
-        self.assertLessEqual(sigs_1w[0]["risk_usd"], 35.0)
+        self.assertLessEqual(sigs_1w[0]["risk_usd"], 25.0)
 
         # New Method 6 (TREND_EMA_1D) & Method 7 (DONCHIAN_1D) + $10,000 tiered risk weights
         don_candles = [
@@ -837,7 +839,7 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertIn("TREND_EMA_1D", new_sigs)
         self.assertIn("DONCHIAN_1D", new_sigs)
         self.assertEqual(new_sigs["TREND_EMA_1D"]["risk_usd"], 150.0)
-        self.assertEqual(new_sigs["DONCHIAN_1D"]["risk_usd"], 100.0)
+        self.assertEqual(new_sigs["DONCHIAN_1D"]["risk_usd"], 120.0)
         self.assertLessEqual(new_sigs["TREND_EMA_1D"]["capital_usd"], 3500.0)
         self.assertEqual(new_sigs["TREND_EMA_1D"]["timeframe"], "1D")
 
@@ -976,6 +978,174 @@ class TestTelegramAndWeb(unittest.TestCase):
                     if kw.get("reply_markup")
                 ]
                 self.assertTrue(any(f"ord:close:{o_near['id']}" in str(kb) for kb in found_kb))
+
+    def test_simulation_backed_allocations_atr_gate_and_trend_trailing(self) -> None:
+        # 1. Verify rebalanced $10k @ 2x-3x tier allocation
+        self.assertEqual(PORTFOLIO_ALLOCATION_10K["avg_leverage"], "2.3x")
+        self.assertEqual(PORTFOLIO_ALLOCATION_10K["max_notional_portfolio_usd"], 23400.0)
+        tiers = {t["strategy"]: t for t in PORTFOLIO_ALLOCATION_10K["tiers"]}
+        self.assertEqual(tiers["PULLBACK"]["pct"], 20.0)
+        self.assertEqual(tiers["PULLBACK"]["risk_per_trade_usd"], 130.0)
+        self.assertEqual(tiers["PULLBACK"]["max_positions"], 3)
+        self.assertEqual(tiers["DONCHIAN_1D"]["pct"], 14.0)
+        self.assertEqual(tiers["DONCHIAN_1D"]["risk_per_trade_usd"], 120.0)
+        self.assertEqual(tiers["VCP"]["pct"], 8.0)
+        self.assertEqual(tiers["VCP"]["risk_per_trade_usd"], 90.0)
+        self.assertEqual(tiers["MEAN_REV"]["max_positions"], 0)
+        self.assertEqual(tiers["SFP"]["max_positions"], 0)
+
+        # 2. SFP & MEAN_REV suppressed when 1D ATR >= 4.5%, allowed when 1D omitted, and blocked in auto execution
+        sfp_candles = [
+            {"open": 102.0, "high": 104.0, "low": 100.0, "close": 101.5, "volume": 100.0, "rsi14": 48.0, "is_closed": True}
+            for _ in range(15)
+        ] + [
+            {"open": 100.2, "high": 102.0, "low": 99.1, "close": 101.2, "volume": 180.0, "rsi14": 52.0, "is_closed": True}
+        ]
+        mr_candles = [
+            {"open": 100.0, "high": 101.0, "low": 97.0, "close": 98.0, "volume": 100.0, "rsi14": 22.0, "is_closed": True}
+            for _ in range(5)
+        ] + [
+            {"open": 98.0, "high": 99.0, "low": 96.0, "close": 96.5, "volume": 110.0, "rsi14": 27.0, "is_closed": True}
+            for _ in range(5)
+        ]
+        eth = AssetSummary(
+            symbol="ETH", name="Ethereum", category="crypto", currency="USD",
+            current_price=101.2, change_1h_pct=0.2, change_1d_pct=0.5, score_1m=1.0, score_1w=1.0,
+            score_1d=1.0, score_4h=2.0, score_1h=2.0, weighted_score=1.5, rating_5_tier="MILD LONG",
+            trigger_1h="", rsi_4h=48.0, rsi_1d=50.0, ema20_4h=101.0, ema50_4h=100.0, atr_4h_pct=1.8,
+            support_near=99.0, resistance_near=105.0, suggested_sl_pct=3.0,
+            suggested_position_usd=1666.0, tp1_price=105.0, tp2_price=108.0, alerts="", source_summary="Test",
+        )
+        aapl = AssetSummary(
+            symbol="AAPL", name="Apple", category="us_stock", currency="USD",
+            current_price=96.2, change_1h_pct=-0.5, change_1d_pct=-1.0, score_1m=-1.0, score_1w=-1.0,
+            score_1d=-1.0, score_4h=-1.0, score_1h=-1.0, weighted_score=-1.0, rating_5_tier="NEUTRAL",
+            trigger_1h="", rsi_4h=26.0, rsi_1d=35.0, ema20_4h=99.5, ema50_4h=101.0, atr_4h_pct=1.6,
+            support_near=95.0, resistance_near=100.0, suggested_sl_pct=3.0,
+            suggested_position_usd=1500.0, tp1_price=99.0, tp2_price=102.0, alerts="", source_summary="Test",
+        )
+        high_atr_maps = {
+            "ETH": {"4H": {"candles": sfp_candles, "atr_pct": 1.8}, "1D": {"atr_pct": 4.5}},
+            "AAPL": {"4H": {"adx14": 20.0, "candles": mr_candles, "rsi14": 26.0, "pct_vs_ema20": -3.5, "bb_pct_b": 0.02, "atr_pct": 1.6}, "1D": {"atr_pct": 5.1}},
+        }
+        high_atr_sigs = scan_five_strategies([eth, aapl], [], high_atr_maps, {"ETH": 101.2, "AAPL": 96.2})
+        self.assertEqual([s for s in high_atr_sigs if s["strategy"] in {"SFP", "MEAN_REV"}], [])
+
+        no_1d_maps = {
+            "ETH": {"4H": {"candles": sfp_candles, "atr_pct": 1.8}},
+            "AAPL": {"4H": {"adx14": 20.0, "candles": mr_candles, "rsi14": 26.0, "pct_vs_ema20": -3.5, "bb_pct_b": 0.02, "atr_pct": 1.6}},
+        }
+        no_1d_sigs = scan_five_strategies([eth, aapl], [], no_1d_maps, {"ETH": 101.2, "AAPL": 96.2})
+        self.assertEqual({s["strategy"] for s in no_1d_sigs}, {"SFP", "MEAN_REV"})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            st = OrdersStore(db_path=Path(tmp) / "auto_block.db")
+            with patch("src.web.state.CACHE_PATH", Path(tmp) / "nonexistent_cache.json"):
+                svc = MarketStateService(config=load_config(), orders_store=st, enable_background=False)
+            svc.summaries = [eth, aapl]
+            svc.live_prices = {"ETH": 101.2, "AAPL": 96.2}
+            svc.serialized_assets = no_1d_maps
+            svc.updated_at_local = svc._now_local_str()
+            created = svc._evaluate_auto_signals_locked()
+            self.assertEqual(created, [])
+            self.assertEqual(st.list_orders(), [])
+
+        # 3. TREND_EMA_1D emits TP2 at 5.5R and DONCHIAN_1D emits TP2 at 5.0R
+        don_candles = [
+            {"open": 100.0, "high": 105.0, "low": 95.0, "close": 102.0, "volume": 100.0, "is_closed": True}
+            for _ in range(20)
+        ] + [
+            {"open": 104.0, "high": 108.0, "low": 103.0, "close": 107.0, "volume": 180.0, "is_closed": True}
+        ]
+        sol = AssetSummary(
+            symbol="SOL", name="Solana", category="crypto", currency="USD",
+            current_price=107.0, change_1h_pct=1.0, change_1d_pct=3.0, score_1m=4.0, score_1w=4.0,
+            score_1d=5.0, score_4h=4.0, score_1h=4.0, weighted_score=4.5, rating_5_tier="MILD LONG",
+            trigger_1h="", rsi_4h=60.0, rsi_1d=62.0, ema20_4h=103.0, ema50_4h=99.0, atr_4h_pct=3.0,
+            support_near=100.0, resistance_near=112.0, suggested_sl_pct=4.0,
+            suggested_position_usd=2500.0, tp1_price=114.0, tp2_price=120.0, alerts="", source_summary="Test",
+        )
+        trend_tf = {
+            "SOL": {
+                "1D": {
+                    "ema20": 103.0,
+                    "ema50": 98.0,
+                    "adx14": 24.0,
+                    "pct_vs_ema20": 3.8,
+                    "atr_pct": 3.0,
+                    "trama_state": "Trên TRAMA (Tăng)",
+                    "sr_break_signal": "Break Resistance (Vol Xác nhận)",
+                    "candles": don_candles,
+                }
+            }
+        }
+        sigs_1d = {s["strategy"]: s for s in scan_five_strategies([sol], [], trend_tf, {"SOL": 107.0}, risk_usd=100.0)}
+        sl_ratio_ema = sigs_1d["TREND_EMA_1D"]["sl_pct"] / 100.0
+        sl_ratio_don = sigs_1d["DONCHIAN_1D"]["sl_pct"] / 100.0
+        self.assertAlmostEqual(sigs_1d["TREND_EMA_1D"]["tp2"], round(107.0 * (1.0 + 5.5 * sl_ratio_ema), 2), places=2)
+        self.assertAlmostEqual(sigs_1d["DONCHIAN_1D"]["tp2"], round(107.0 * (1.0 + 5.0 * sl_ratio_don), 2), places=2)
+
+        # 4. Forward trailing SL on open TREND_EMA_1D / DONCHIAN_1D ONLY after tp1_hit=1, never backward
+        with tempfile.TemporaryDirectory() as tmp:
+            st = OrdersStore(db_path=Path(tmp) / "trend_trail.db")
+            o_no_tp1 = st.create_order({
+                "symbol": "SOL", "timeframe": "1D", "direction": "Long / [TREND_EMA_1D]",
+                "status": "Đang mở", "entry": 100.0, "sl": 95.0, "tp1": 115.0, "tp2": 130.0,
+                "capital_usd": 2000.0, "strategy": "TREND_EMA_1D",
+            })
+            o_ema = st.create_order({
+                "symbol": "BTC", "timeframe": "1D", "direction": "Long / [TREND_EMA_1D]",
+                "status": "Đang mở", "entry": 100.0, "sl": 95.0, "tp1": 107.5, "tp2": 127.5,
+                "capital_usd": 2000.0, "strategy": "TREND_EMA_1D",
+            })
+            o_don_short = st.create_order({
+                "symbol": "ETH", "timeframe": "1D", "direction": "Short / [DONCHIAN_1D]",
+                "status": "Đang mở", "entry": 200.0, "sl": 210.0, "tp1": 185.0, "tp2": 150.0,
+                "capital_usd": 2000.0, "strategy": "DONCHIAN_1D",
+            })
+
+            # Directly verify trail_open_order_sl rejects when tp1_hit=0
+            self.assertIsNone(st.trail_open_order_sl(o_no_tp1["id"], 104.0, "Should reject before TP1"))
+
+            # Trigger TP1 on BTC Long and ETH Short via live execution
+            st.process_live_executions({"BTC": 108.0, "ETH": 184.0})
+            self.assertEqual(st.get_order(o_ema["id"])["tp1_hit"], 1)
+            self.assertEqual(st.get_order(o_don_short["id"])["tp1_hit"], 1)
+
+            with patch("src.web.state.CACHE_PATH", Path(tmp) / "nonexistent_cache.json"):
+                svc = MarketStateService(config=load_config(), orders_store=st, enable_background=False)
+            svc.live_prices = {"SOL": 112.0, "BTC": 115.0, "ETH": 170.0}
+            don_short_candles = [
+                {"open": 192.0, "high": 195.0 - i * 0.2, "low": 180.0, "close": 188.0, "volume": 100.0, "is_closed": True}
+                for i in range(11)
+            ]
+            svc.serialized_assets = {
+                "SOL": {"1D": {"ema20": 106.0}},
+                "BTC": {"1D": {"ema20": 106.0}},
+                "ETH": {"1D": {"candles": don_short_candles}},
+            }
+            ver_before = svc.get_snapshot_payload()["version"]
+            evs = svc._process_auto_trades()
+            trail_evs = [e for e in evs if e.get("event_type") == "AUTO_TRAIL_TREND_SL"]
+            self.assertEqual(len(trail_evs), 2)
+            self.assertEqual(st.get_order(o_no_tp1["id"])["sl"], 95.0)
+            expected_btc_sl = round(106.0 * 0.996, 2)
+            expected_eth_sl = round(195.0 * 1.002, 2)
+            self.assertAlmostEqual(st.get_order(o_ema["id"])["sl"], expected_btc_sl, places=2)
+            self.assertAlmostEqual(st.get_order(o_don_short["id"])["sl"], expected_eth_sl, places=2)
+            self.assertGreater(svc.get_snapshot_payload()["version"], ver_before)
+
+            # Backward SL move must be ignored by both evaluator and store
+            svc.serialized_assets["BTC"]["1D"]["ema20"] = 102.0
+            svc.serialized_assets["ETH"]["1D"]["candles"] = [
+                {"open": 196.0, "high": 205.0, "low": 185.0, "close": 190.0, "volume": 100.0, "is_closed": True}
+                for _ in range(11)
+            ]
+            self.assertEqual(evaluate_open_trend_trailing(st.list_orders(), svc.live_prices, svc.serialized_assets), [])
+            self.assertIsNone(st.trail_open_order_sl(o_ema["id"], 101.0, "Backward Long SL"))
+            self.assertIsNone(st.trail_open_order_sl(o_don_short["id"], 198.0, "Backward Short SL"))
+            self.assertAlmostEqual(st.get_order(o_ema["id"])["sl"], expected_btc_sl, places=2)
+            self.assertAlmostEqual(st.get_order(o_don_short["id"])["sl"], expected_eth_sl, places=2)
 
 
 if __name__ == "__main__":

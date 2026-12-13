@@ -36,30 +36,30 @@ TIMEFRAME_SCAN_ORDER: tuple[str, ...] = ("4H", "1H", "30M", "15M", "1D", "1W", "
 PORTFOLIO_CAPITAL_DEFAULT_USD = 10000.0
 STRATEGY_BASE_RISK_10K: dict[str, float] = {
     "TREND_EMA_1D": 150.0,  # Tier 1 (1.5% NAV, 40% margin $4,000 @ ~2.5x -> max $3.5k/slot)
-    "PULLBACK": 120.0,      # Tier 2 (1.2% NAV, 18% margin $1,800 @ 2.5x-3.0x -> max $3.0k/slot)
-    "VCP": 100.0,           # Tier 2 (1.0% NAV, 10% margin $1,000 @ 2.5x -> max $2.5k/slot)
-    "DONCHIAN_1D": 100.0,   # Tier 2 (1.0% NAV, 10% margin $1,000 @ 2.5x -> max $2.5k/slot)
+    "PULLBACK": 130.0,      # Tier 2 (1.3% NAV, 20% margin $2,000 @ 2.5x-3.0x -> max $3.0k/slot)
+    "DONCHIAN_1D": 120.0,   # Tier 2 (1.2% NAV, 14% margin $1,400 @ 2.5x -> max $3.0k/slot)
+    "VCP": 90.0,            # Tier 2 (0.9% NAV, 8% margin $800 @ 2.5x -> max $2.2k/slot)
     "ORDERFLOW": 50.0,      # Tier 3 (0.5% NAV, 3% margin $300 @ 3.0x -> max $900/slot)
-    "MEAN_REV": 45.0,       # Tier 3 (0.45% NAV, 2% margin $200 @ 2.5x -> max $500/slot)
-    "SFP": 35.0,            # Tier 3 (0.35% NAV, 2% margin $200 @ 2.0x -> max $400/slot)
+    "MEAN_REV": 30.0,       # Tier 3 (0.3% NAV, 0% Auto @ ATR 1D >= 4.5% -> max $400/slot)
+    "SFP": 25.0,            # Tier 3 (0.25% NAV, 0% Auto -> max $400/slot)
 }
 
 # Per-order notional cap ensuring slot leverage never exceeds 2x-3x even when ATR is tight
 STRATEGY_MAX_NOTIONAL_10K: dict[str, float] = {
     "TREND_EMA_1D": 3500.0,
     "PULLBACK": 3000.0,
-    "VCP": 2500.0,
-    "DONCHIAN_1D": 2500.0,
+    "DONCHIAN_1D": 3000.0,
+    "VCP": 2200.0,
     "ORDERFLOW": 900.0,
-    "MEAN_REV": 500.0,
+    "MEAN_REV": 400.0,
     "SFP": 400.0,
 }
 
 PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
     "total_capital_usd": 10000.0,
     "leverage_range": "2x - 3x",
-    "avg_leverage": "2.2x",
-    "max_notional_portfolio_usd": 22200.0,
+    "avg_leverage": "2.3x",
+    "max_notional_portfolio_usd": 23400.0,
     "max_open_heat_usd": 1200.0,
     "reserve_usd": 1500.0,
     "reserve_pct": 15.0,
@@ -75,46 +75,46 @@ PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
             "risk_per_trade_usd": 150.0,
             "max_positions": 4,
             "timeframe": "1D",
-            "backtest_note": "Sức mua $10k (<= $3.5k/lệnh) · 2025-26: +$8,970+ (PF 2.05) · Cháy >35% xa SL",
+            "backtest_note": "Sức mua $10k (<= $3.5k/lệnh) · TP2 5.5R + Trailing EMA20 1D · 2025-26: +$8,970 (PF 2.05)",
         },
         {
-            "tier": "Tier 2 · Động cơ 4H-1D (18%)",
+            "tier": "Tier 2 · Động cơ 4H-1D (20%)",
             "strategy": "PULLBACK",
             "label": "2. Trend Pullback hợp lưu",
-            "pct": 18.0,
-            "budget_usd": 1800.0,
+            "pct": 20.0,
+            "budget_usd": 2000.0,
             "leverage": "2.5x-3.0x",
-            "max_buying_power_usd": 5400.0,
-            "risk_per_trade_usd": 120.0,
-            "max_positions": 2,
+            "max_buying_power_usd": 5500.0,
+            "risk_per_trade_usd": 130.0,
+            "max_positions": 3,
             "timeframe": "4H / 1D",
-            "backtest_note": "Sức mua $5.4k (<= $3k/lệnh) · Binance 4H +$3,836 (WR 54.6%, PF 1.24)",
+            "backtest_note": "Sức mua $5.5k (<= $3k/lệnh) · Q4/26 WR 75% (PF 2.87) · Bear High-Vol +$2,284 (PF 1.35)",
         },
         {
-            "tier": "Tier 2 · Động cơ 4H-1D (10%)",
-            "strategy": "VCP",
-            "label": "3. Nén biến động (VCP/Squeeze)",
-            "pct": 10.0,
-            "budget_usd": 1000.0,
-            "leverage": "2.5x",
-            "max_buying_power_usd": 2500.0,
-            "risk_per_trade_usd": 100.0,
-            "max_positions": 2,
-            "timeframe": "1D / 4H",
-            "backtest_note": "Sức mua $2.5k · Bỏ 1H nhiễu; 4H+1D +$2,606 (PF 1.16 · riêng 1D PF 2.45)",
-        },
-        {
-            "tier": "Tier 2 · Động cơ 4H-1D (10%)",
+            "tier": "Tier 2 · Động cơ 4H-1D (14%)",
             "strategy": "DONCHIAN_1D",
             "label": "7. Turtle Donchian 20D/10D (1D)",
-            "pct": 10.0,
-            "budget_usd": 1000.0,
+            "pct": 14.0,
+            "budget_usd": 1400.0,
             "leverage": "2.5x",
-            "max_buying_power_usd": 2500.0,
-            "risk_per_trade_usd": 100.0,
+            "max_buying_power_usd": 3500.0,
+            "risk_per_trade_usd": 120.0,
             "max_positions": 2,
             "timeframe": "1D",
-            "backtest_note": "Sức mua $2.5k · Binance +$2,256 (PF 1.55; riêng 2026 PF 3.24)",
+            "backtest_note": "Sức mua $3.5k (<= $3k/lệnh) · TP2 5.0R + Trailing 10D · BTC Bear 2018-26 duy nhất dương (PF 1.66)",
+        },
+        {
+            "tier": "Tier 2 · Động cơ 4H-1D (8%)",
+            "strategy": "VCP",
+            "label": "3. Nén biến động (VCP/Squeeze)",
+            "pct": 8.0,
+            "budget_usd": 800.0,
+            "leverage": "2.5x",
+            "max_buying_power_usd": 2000.0,
+            "risk_per_trade_usd": 90.0,
+            "max_positions": 2,
+            "timeframe": "1D / 4H",
+            "backtest_note": "Sức mua $2k (<= $2.2k/lệnh) · Hạ tỷ trọng khi ATR cao · Ưu tiên 1D (PF 2.45)",
         },
         {
             "tier": "Tier 3 · Bổ trợ (3%)",
@@ -127,33 +127,33 @@ PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
             "risk_per_trade_usd": 50.0,
             "max_positions": 1,
             "timeframe": "1H / 4H",
-            "backtest_note": "Sức mua $900 · Chỉ BTC/ETH + Taker xác nhận (+$162-$325, PF 1.14)",
+            "backtest_note": "Sức mua $900 · Bear High-Vol WR 68.4% (PF 2.72) · Chỉ BTC/ETH + Taker xác nhận",
         },
         {
-            "tier": "Tier 3 · Bổ trợ (2%)",
+            "tier": "Tier 3 · Tạm tắt (0%)",
             "strategy": "MEAN_REV",
             "label": "4. Mean Reversion + Phân kỳ",
-            "pct": 2.0,
-            "budget_usd": 200.0,
-            "leverage": "2.5x",
-            "max_buying_power_usd": 500.0,
-            "risk_per_trade_usd": 45.0,
-            "max_positions": 1,
+            "pct": 0.0,
+            "budget_usd": 0.0,
+            "leverage": "0x (Tạm tắt)",
+            "max_buying_power_usd": 0.0,
+            "risk_per_trade_usd": 0.0,
+            "max_positions": 0,
             "timeframe": "4H / 1H",
-            "backtest_note": "Sức mua $500 · Phân kỳ RSI 1H WR 61.1% (PF 1.23)",
+            "backtest_note": "Tạm ngưng Auto khi ATR 1D >= 4.5% (PF 0.48)",
         },
         {
-            "tier": "Tier 3 · Thăm dò (2%)",
+            "tier": "Tier 3 · Tạm tắt (0%)",
             "strategy": "SFP",
             "label": "1. Quét thanh khoản (SFP)",
-            "pct": 2.0,
-            "budget_usd": 200.0,
-            "leverage": "2.0x",
-            "max_buying_power_usd": 400.0,
-            "risk_per_trade_usd": 35.0,
-            "max_positions": 1,
+            "pct": 0.0,
+            "budget_usd": 0.0,
+            "leverage": "0x (Tạm tắt)",
+            "max_buying_power_usd": 0.0,
+            "risk_per_trade_usd": 0.0,
+            "max_positions": 0,
             "timeframe": "4H / 1D",
-            "backtest_note": "Sức mua $400 · Khóa TRAMA 1D, râu >= 1.1x thân + Vol >= 1.15x",
+            "backtest_note": "Tạm ngưng Auto (PF 0.63; lỗ cả 2025-26 & Q4)",
         },
         {
             "tier": "Dự phòng & Spot DCA (15%)",
@@ -778,6 +778,81 @@ def evaluate_pending_trailing(
     return proposals
 
 
+def evaluate_open_trend_trailing(
+    all_orders: list[dict[str, Any]],
+    live_prices: dict[str, float],
+    tf_maps: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Propose forward SL trailing for open TREND_EMA_1D / DONCHIAN_1D trades after TP1."""
+    proposals: list[dict[str, Any]] = []
+    for o in all_orders:
+        if o.get("status") != "Đang mở" or not bool(o.get("tp1_hit")):
+            continue
+        strat = str(o.get("strategy") or "").strip().upper()
+        if strat not in {"TREND_EMA_1D", "DONCHIAN_1D"}:
+            dir_blob = str(o.get("direction") or "").upper()
+            matched = ""
+            for k in ("TREND_EMA_1D", "DONCHIAN_1D"):
+                if f"[{k}]" in dir_blob or k in dir_blob:
+                    matched = k
+                    break
+            strat = matched
+        if strat not in {"TREND_EMA_1D", "DONCHIAN_1D"}:
+            continue
+
+        sym = str(o.get("symbol") or "").upper()
+        live = float(live_prices.get(sym) or 0.0)
+        entry = float(o.get("entry") or 0.0)
+        old_sl = float(o.get("sl") or 0.0)
+        if live <= 0 or entry <= 0 or old_sl <= 0:
+            continue
+
+        is_short = "short" in str(o.get("direction") or "").lower()
+        dec = 0 if sym == "FPT" else 2
+        s1d = (tf_maps.get(sym) or {}).get("1D")
+        if not s1d:
+            continue
+
+        candidate: float
+        anchor_name: str
+        if strat == "TREND_EMA_1D":
+            ema20 = _get_tf_field(s1d, "ema20")
+            if ema20 is None or float(ema20) <= 0:
+                continue
+            candidate = round(float(ema20) * (1.004 if is_short else 0.996), dec)
+            anchor_name = "EMA20 1D"
+        else:
+            candles = [c for c in _get_tf_candles(s1d, limit=15) if c.get("is_closed", True)]
+            if len(candles) < 5:
+                continue
+            exit_chan = candles[-11:-1] if len(candles) >= 11 else candles[:-1]
+            if is_short:
+                candidate = round(max(float(c["high"]) for c in exit_chan) * 1.002, dec)
+            else:
+                candidate = round(min(float(c["low"]) for c in exit_chan) * 0.998, dec)
+            anchor_name = "Donchian 10D"
+
+        if is_short:
+            if not (candidate < entry and candidate < old_sl * 0.998 and candidate > live * 1.007):
+                continue
+        else:
+            if not (candidate > entry and candidate > old_sl * 1.002 and candidate < live * 0.993):
+                continue
+
+        proposals.append(
+            {
+                "order_id": int(o["id"]),
+                "symbol": sym,
+                "strategy": strat,
+                "old_sl": old_sl,
+                "new_sl": candidate,
+                "live": live,
+                "detail": f"Trailing SL {strat} theo {anchor_name}: SL {old_sl:.{dec}f} -> {candidate:.{dec}f}",
+            }
+        )
+    return proposals
+
+
 def evaluate_open_soft_sl(
     active_orders: list[ActiveOrderStatus],
     filter_map: dict[str, AssetFilterReport],
@@ -863,6 +938,9 @@ def _detect_sfp_signal(
 ) -> dict[str, Any] | None:
     """1. Optimized SFP (4H/1D/1W only, strict rejection wick >= 1.4x body + 1D TRAMA trend lock)."""
     s1d = tf_map.get("1D")
+    atr_1d = _get_tf_field(s1d, "atr_pct")
+    if atr_1d is not None and float(atr_1d) >= 4.5:
+        return None
     trama_1d_st = str(_get_tf_field(s1d, "trama_state", "") or "")
     for tf in ("4H", "1D", "1W"):
         snap = tf_map.get(tf)
@@ -1177,6 +1255,10 @@ def _detect_mean_rev_signal(
     dec: int,
 ) -> dict[str, Any] | None:
     """4. Mean Reversion + RSI Divergence across timeframes (avoids runaway trend / Vol Breaks)."""
+    s1d = tf_map.get("1D")
+    atr_1d = _get_tf_field(s1d, "atr_pct")
+    if atr_1d is not None and float(atr_1d) >= 4.5:
+        return None
     s4h = tf_map.get("4H")
     adx_4h = float(_get_tf_field(s4h, "adx14") or 20.0)
 
@@ -1426,7 +1508,7 @@ def _detect_trend_ema_1d_signal(
             return None
         conf = 85 + (4 if "Trên TRAMA" in trama_1d_st else 0) + (3 if "Trên TRAMA" in w_trama else 0)
         sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
-            live_price, True, atr_1d, risk_usd, dec, min_sl_pct=4.0, tp1_r_mult=1.5, tp2_r_mult=3.0
+            live_price, True, atr_1d, risk_usd, dec, min_sl_pct=4.0, tp1_r_mult=1.5, tp2_r_mult=5.5
         )
         return {
             "strategy": "TREND_EMA_1D",
@@ -1452,7 +1534,7 @@ def _detect_trend_ema_1d_signal(
             return None
         conf = 85 + (4 if "Dưới TRAMA" in trama_1d_st else 0) + (3 if "Dưới TRAMA" in w_trama else 0)
         sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
-            live_price, False, atr_1d, risk_usd, dec, min_sl_pct=4.0, tp1_r_mult=1.5, tp2_r_mult=3.0
+            live_price, False, atr_1d, risk_usd, dec, min_sl_pct=4.0, tp1_r_mult=1.5, tp2_r_mult=5.5
         )
         return {
             "strategy": "TREND_EMA_1D",
@@ -1507,7 +1589,7 @@ def _detect_donchian_1d_signal(
     if c_p > hi20 and trama_st != "Dưới TRAMA (Giảm)" and sr_sig != "Fakeout Kháng cự (Rút râu)":
         conf = 81 + (5 if "Vol Xác nhận" in sr_sig else 0) + (3 if "Trên TRAMA" in trama_st else 0)
         sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
-            live_price, True, atr_1d, risk_usd, dec, min_sl_pct=3.0, tp1_r_mult=1.5, tp2_r_mult=3.0
+            live_price, True, atr_1d, risk_usd, dec, min_sl_pct=3.0, tp1_r_mult=1.5, tp2_r_mult=5.0
         )
         return {
             "strategy": "DONCHIAN_1D",
@@ -1531,7 +1613,7 @@ def _detect_donchian_1d_signal(
     if c_p < lo20 and trama_st != "Trên TRAMA (Tăng)" and sr_sig != "Fakeout Hỗ trợ (Rút chân)":
         conf = 81 + (5 if "Vol Xác nhận" in sr_sig else 0) + (3 if "Dưới TRAMA" in trama_st else 0)
         sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
-            live_price, False, atr_1d, risk_usd, dec, min_sl_pct=3.0, tp1_r_mult=1.5, tp2_r_mult=3.0
+            live_price, False, atr_1d, risk_usd, dec, min_sl_pct=3.0, tp1_r_mult=1.5, tp2_r_mult=5.0
         )
         return {
             "strategy": "DONCHIAN_1D",

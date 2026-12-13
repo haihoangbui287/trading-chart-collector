@@ -49,6 +49,7 @@ from src.web.bot_strategy import (
     describe_timeframe_note,
     evaluate_asset_filters,
     evaluate_open_soft_sl,
+    evaluate_open_trend_trailing,
     evaluate_pending_trailing,
     get_max_portfolio_heat_usd,
     scan_five_strategies,
@@ -495,6 +496,7 @@ class MarketStateService:
             "AUTO_SIGNAL_SHORT": "⚡ <b>BOT MỞ LỆNH KHUNG NGẮN (15P-1H)</b>",
             "AUTO_SIGNAL_FIVE": "🎯 <b>BOT 5 PHƯƠNG THỨC MỞ LỆNH</b>",
             "AUTO_TRAIL_PENDING": "🧲 <b>TỰ ĐỘNG DỜI LỆNH CHỜ (EMA7 4H)</b>",
+            "AUTO_TRAIL_TREND_SL": "📈 <b>TỰ ĐỘNG TRAILING SL XU HƯỚNG (1D)</b>",
             "AUTO_SOFT_SL": "🛡️ <b>TỰ ĐỘNG ĐÓNG LỆNH SOFT SL</b>",
             "SOFT_SL_WARNING": "⚠️ <b>CẢNH BÁO SOFT SL CHỦ ĐỘNG</b>",
             "SPOT_DCA_ALERT": "💎 <b>CẢNH BÁO MUA SPOT DCA BTC</b>",
@@ -766,6 +768,22 @@ class MarketStateService:
                     if trailed:
                         events.append(trailed)
 
+            trend_tf_maps = self._get_tf_maps_copy()
+            trend_trails = evaluate_open_trend_trailing(
+                self.orders_store.list_orders(),
+                prices_copy,
+                trend_tf_maps,
+            )
+            for p in trend_trails:
+                trailed = self.orders_store.trail_open_order_sl(
+                    order_id=p["order_id"],
+                    new_sl=p["new_sl"],
+                    detail=p["detail"],
+                    anchor_price=p.get("live"),
+                )
+                if trailed:
+                    events.append(trailed)
+
             if events:
                 with self._lock:
                     self._version += 1
@@ -862,8 +880,13 @@ class MarketStateService:
                 sym = sig["symbol"]
                 st_code = sig["strategy"]
                 cap_for_strat = max_per_strat.get(st_code, 1)
-                if sym in active_syms or strat_counts.get(st_code, 0) >= cap_for_strat:
+                if cap_for_strat <= 0 or sym in active_syms or strat_counts.get(st_code, 0) >= cap_for_strat:
                     continue
+                if st_code in {"SFP", "MEAN_REV"}:
+                    s1d_snap = (tf_maps.get(sym) or {}).get("1D")
+                    atr_1d_val = s1d_snap.get("atr_pct") if isinstance(s1d_snap, dict) else getattr(s1d_snap, "atr_pct", None)
+                    if atr_1d_val is not None and float(atr_1d_val) >= 4.5:
+                        continue
                 is_long = sig["direction"] == "Long"
                 dir_key = "LONG" if is_long else "SHORT"
                 if sym in CORRELATED_CRYPTO_BASKET and dir_key in corr_dirs:
@@ -880,7 +903,11 @@ class MarketStateService:
                     continue
                 dec = 0 if sym == "FPT" else 2
                 tf_note = sig.get("timeframe_note") or describe_timeframe_note(sig.get("timeframe", "4H"))
-                tp1_lbl = "TP1=1.5R" if st_code in {"TREND_EMA_1D", "DONCHIAN_1D"} else "TP1=1.0R"
+                tp1_lbl = (
+                    "TP1=1.5R (50%+BE), TP2=5R+ Trailing"
+                    if st_code in {"TREND_EMA_1D", "DONCHIAN_1D"}
+                    else "TP1=1.0R (50%+BE)"
+                )
                 order = self.orders_store.create_order(
                     {
                         "symbol": sym,
@@ -894,7 +921,7 @@ class MarketStateService:
                         "capital_usd": sig["capital_usd"],
                         "note": (
                             f"[{st_code} | Khung sử dụng: {tf_note} | Risk ${sig_risk:.0f}/$10k] {sig['label']} | "
-                            f"{sig['reason']} | SL {sig['sl_pct']:.1f}% (>=1.8x ATR), {tp1_lbl} (50%+BE)"
+                            f"{sig['reason']} | SL {sig['sl_pct']:.1f}% (>=1.8x ATR), {tp1_lbl}"
                         ),
                         "is_auto": True,
                         "strategy": st_code,

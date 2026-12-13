@@ -880,7 +880,7 @@ function renderJournalTab(evaluatedActive) {
   if (allocBody && alloc && Array.isArray(alloc.tiers)) {
     const badgeEl = $("alloc-summary-badge");
     if (badgeEl) {
-      badgeEl.textContent = `Vốn $${fmtNum(alloc.total_capital_usd || 10000, 0)} · Đòn bẩy ${alloc.avg_leverage || "2.2x"} (Trần ${alloc.leverage_range || "2x-3x"}) · Sức mua $${fmtNum(alloc.max_notional_portfolio_usd || 22200, 0)} · Heat $${fmtNum(alloc.max_open_heat_usd || 1200, 0)}`;
+      badgeEl.textContent = `Vốn $${fmtNum(alloc.total_capital_usd || 10000, 0)} · Đòn bẩy ${alloc.avg_leverage || "2.3x"} (Trần ${alloc.leverage_range || "2x-3x"}) · Sức mua $${fmtNum(alloc.max_notional_portfolio_usd || 23400, 0)} · Heat $${fmtNum(alloc.max_open_heat_usd || 1200, 0)}`;
     }
     allocBody.innerHTML = alloc.tiers
       .map((t) => `
@@ -1009,6 +1009,7 @@ function renderJournalTab(evaluatedActive) {
       AUTO_SIGNAL_SHORT: ["Bot 15p-1H mở", "badge-accent"],
       AUTO_SIGNAL_FIVE: ["Bot 5PP mở", "badge-bull"],
       AUTO_TRAIL_PENDING: ["Dời Limit EMA7", "badge-amber"],
+      AUTO_TRAIL_TREND_SL: ["Trailing SL 1D", "badge-bull"],
       SOFT_SL_WARNING: ["Cảnh báo Soft SL", "badge-bear"],
       SPOT_DCA_ALERT: ["Spot DCA BTC", "badge-bull"],
     };
