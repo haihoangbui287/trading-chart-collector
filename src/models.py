@@ -86,6 +86,12 @@ class TimeframeSnapshot:
     last_closed_close: float | None = None
     last_closed_rsi14: float | None = None
     last_closed_time_local: str = ""
+    trama: float | None = None
+    trama_state: str = ""
+    sr_resistance: float | None = None
+    sr_support: float | None = None
+    vol_osc_pct: float | None = None
+    sr_break_signal: str = ""
     history_df: pd.DataFrame | None = None
 
 
@@ -220,6 +226,8 @@ class ShortTimeframeSummary:
     short_tp2: float | None
     short_signal: str
     source_summary: str
+    trama_1h: float | None = None
+    sr_break_15m_1h: str = ""
 
 
 @dataclass

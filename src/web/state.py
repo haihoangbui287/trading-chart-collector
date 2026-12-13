@@ -78,6 +78,7 @@ def _snap_to_dict(snap: TimeframeSnapshot, tz_name: str, bars_limit: int = 40) -
                     "volume": round(float(row["volume"]), 2),
                     "ema20": None if pd.isna(row.get("ema20")) else round(float(row["ema20"]), 4),
                     "ema50": None if pd.isna(row.get("ema50")) else round(float(row["ema50"]), 4),
+                    "trama": None if pd.isna(row.get("trama")) else round(float(row["trama"]), 4),
                     "rsi14": None if pd.isna(row.get("rsi14")) else round(float(row["rsi14"]), 2),
                     "is_closed": bool(row.get("is_closed", True)),
                 }

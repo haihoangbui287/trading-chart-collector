@@ -319,20 +319,43 @@ def evaluate_asset_filters(
         report.short_squeeze_guard = True
         report.reasons.append("Cảnh báo Short Squeeze (15M xung lực tăng / Funding-Basis âm / Taker Buy >1.1)")
 
-    # 5. Soft SL triggers & Direction Locks
+    # 5. Soft SL triggers & Direction Locks (+ LuxAlgo TRAMA / S/R Breaks filters)
     m4h_macd = str(_get_tf_field(s4h, "macd_state", ""))
     p4h = str(_get_tf_field(s4h, "candle_pattern", ""))
     bull_4h_reversal = (p4h in _REVERSAL_BULL_PATTERNS) or ("Bullish Cross" in m4h_macd)
     bear_4h_reversal = (p4h in _REVERSAL_BEAR_PATTERNS) or ("Bearish Cross" in m4h_macd)
 
+    trama_4h_st = str(_get_tf_field(s4h, "trama_state", ""))
+    sr_1h_sig = str(_get_tf_field(s1h, "sr_break_signal", ""))
+    sr_4h_sig = str(_get_tf_field(s4h, "sr_break_signal", ""))
+    atr_1d_val = _get_tf_field(s1d, "atr_pct")
+
+    lux_bull_break = "Break Resistance (Vol Xác nhận)" in {sr_1h_sig, sr_4h_sig}
+    lux_bear_break = "Break Support (Vol Xác nhận)" in {sr_1h_sig, sr_4h_sig}
+    lux_bull_trap = "Fakeout Kháng cự (Rút râu)" in {sr_1h_sig, sr_4h_sig}
+    lux_bear_trap = "Fakeout Hỗ trợ (Rút chân)" in {sr_1h_sig, sr_4h_sig}
+    high_vol_weak_break = (
+        atr_1d_val is not None
+        and float(atr_1d_val) > 5.0
+        and ("Break Resistance (Vol yếu)" in {sr_1h_sig, sr_4h_sig})
+    )
+
+    if lux_bull_break:
+        report.reasons.append("LuxAlgo: Break Resistance (Vol Xác nhận)")
+    if lux_bear_break:
+        report.reasons.append("LuxAlgo: Break Support (Vol Xác nhận)")
+    if high_vol_weak_break:
+        report.reasons.append("Biến động lớn ATR 1D >5% + Break Vol yếu (tránh bẫy hồi ngược)")
+
     report.block_short = bool(
         report.absorption_long
         or short_score >= 4.0
         or m15_impulse
+        or lux_bull_break
         or (report.rsi_1d_oversold and not report.at_hard_res_rejection)
         or (perp_squeeze and short_score >= 1.5)
     )
-    report.block_long_chase = bool(report.rejection_short)
+    report.block_long_chase = bool(report.rejection_short or lux_bull_trap or high_vol_weak_break)
 
     # Strictly directional Soft SL reasons (never mix bearish/Long-warning reasons into Short Soft SL or vice versa)
     if report.absorption_long:
@@ -343,12 +366,20 @@ def evaluate_asset_filters(
         report.soft_sl_short_reasons.append(f"Đảo chiều tăng 4H + Khung ngắn tăng mạnh ({short_score:+.1f})")
     if perp_squeeze and short_score >= 4.5:
         report.soft_sl_short_reasons.append(f"Short Squeeze phái sinh mạnh (Funding/Basis âm, điểm ngắn {short_score:+.1f})")
+    if lux_bull_break and ("Trên TRAMA" in trama_4h_st or short_score >= 2.5):
+        report.soft_sl_short_reasons.append("LuxAlgo: Phá Kháng cự (Vol Xác nhận) + Vượt TRAMA")
+    elif lux_bear_trap and short_score >= 3.5:
+        report.soft_sl_short_reasons.append("LuxAlgo: Rút chân bẫy giảm tại Hỗ trợ (Bull Wick)")
     report.soft_sl_short = bool(report.soft_sl_short_reasons)
 
     if report.rejection_short and short_score <= -3.5 and not report.absorption_long:
         report.soft_sl_long_reasons.append(f"Từ chối kháng cự (Lower High >=3 lần + Khung ngắn {short_score:+.1f})")
     if bear_4h_reversal and short_score <= -4.0 and not report.absorption_long:
         report.soft_sl_long_reasons.append(f"Đảo chiều giảm 4H + Khung ngắn giảm mạnh ({short_score:+.1f})")
+    if lux_bear_break and ("Dưới TRAMA" in trama_4h_st or short_score <= -2.5):
+        report.soft_sl_long_reasons.append("LuxAlgo: Thủng Hỗ trợ (Vol Xác nhận) + Dưới TRAMA")
+    elif lux_bull_trap and short_score <= -3.5:
+        report.soft_sl_long_reasons.append("LuxAlgo: Rút râu bẫy tăng tại Kháng cự (Bear Wick)")
     report.soft_sl_long = bool(report.soft_sl_long_reasons)
     return report
 
@@ -652,7 +683,7 @@ def _detect_sfp_signal(
     risk_usd: float,
     dec: int,
 ) -> dict[str, Any] | None:
-    """1. Liquidity Sweep / Swing Failure Pattern (SFP) on closed 1H/4H candles."""
+    """1. Liquidity Sweep / Swing Failure Pattern (SFP) + LuxAlgo Bull/Bear Wick filter."""
     for tf in ("4H", "1H"):
         snap = tf_map.get(tf)
         if not snap:
@@ -669,11 +700,24 @@ def _detect_sfp_signal(
             continue  # Skip stale/drifted SFP where live price already moved >2.5% away from sweep close
         body = max(abs(c_p - o_p), c_p * 0.0005)
         atr_pct = _get_tf_field(snap, "atr_pct")
+        sr_sig = str(_get_tf_field(snap, "sr_break_signal", "") or "")
+        trama_st = str(_get_tf_field(snap, "trama_state", "") or "")
 
         # Bullish SFP: swept 0.2%-2.2% below prior swing low, then closed back above with lower rejection wick
         if prior_low > 0 and (prior_low * 0.978 <= l_p < prior_low * 0.998) and c_p > prior_low:
+            if sr_sig == "Break Support (Vol Xác nhận)":
+                continue  # Confirmed high-volume breakdown: do not catch falling knife
             lower_wick = min(o_p, c_p) - l_p
             if lower_wick >= 1.1 * body or c_p > o_p:
+                conf = 82
+                lux_tags: list[str] = []
+                if "Fakeout Hỗ trợ" in sr_sig:
+                    conf += 6
+                    lux_tags.append("Bull Wick S/R")
+                if "Trên TRAMA" in trama_st:
+                    conf += 2
+                    lux_tags.append("Trên TRAMA")
+                lux_note = f" + LuxAlgo ({', '.join(lux_tags)})" if lux_tags else ""
                 sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, True, atr_pct, risk_usd, dec, extra_sl_price=l_p)
                 return {
                     "strategy": "SFP",
@@ -687,15 +731,26 @@ def _detect_sfp_signal(
                     "tp1": tp1,
                     "tp2": tp2,
                     "capital_usd": cap,
-                    "confidence": 82,
+                    "confidence": min(95, conf),
                     "regime": "Sweep / Reclaim",
-                    "reason": f"Nến {tf} quét đáy {prior_low:.{dec}f} (râu {l_p:.{dec}f}) rồi đóng rút chân lên {c_p:.{dec}f}",
+                    "reason": f"Nến {tf} quét đáy {prior_low:.{dec}f} (râu {l_p:.{dec}f}) rồi đóng rút chân lên {c_p:.{dec}f}{lux_note}",
                 }
 
         # Bearish SFP: swept 0.2%-2.2% above prior swing high, then closed back below with upper rejection wick
         if prior_high > 0 and (prior_high * 1.002 < h_p <= prior_high * 1.022) and c_p < prior_high:
+            if sr_sig == "Break Resistance (Vol Xác nhận)":
+                continue  # Confirmed high-volume breakout: do not short into strength
             upper_wick = h_p - max(o_p, c_p)
             if upper_wick >= 1.1 * body or c_p < o_p:
+                conf = 82
+                lux_tags = []
+                if "Fakeout Kháng cự" in sr_sig:
+                    conf += 6
+                    lux_tags.append("Bear Wick S/R")
+                if "Dưới TRAMA" in trama_st:
+                    conf += 2
+                    lux_tags.append("Dưới TRAMA")
+                lux_note = f" + LuxAlgo ({', '.join(lux_tags)})" if lux_tags else ""
                 sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, False, atr_pct, risk_usd, dec, extra_sl_price=h_p)
                 return {
                     "strategy": "SFP",
@@ -709,9 +764,9 @@ def _detect_sfp_signal(
                     "tp1": tp1,
                     "tp2": tp2,
                     "capital_usd": cap,
-                    "confidence": 82,
+                    "confidence": min(95, conf),
                     "regime": "Sweep / Reclaim",
-                    "reason": f"Nến {tf} quét đỉnh {prior_high:.{dec}f} (râu {h_p:.{dec}f}) rồi đóng rút râu xuống {c_p:.{dec}f}",
+                    "reason": f"Nến {tf} quét đỉnh {prior_high:.{dec}f} (râu {h_p:.{dec}f}) rồi đóng rút râu xuống {c_p:.{dec}f}{lux_note}",
                 }
     return None
 
@@ -724,7 +779,7 @@ def _detect_pullback_signal(
     risk_usd: float,
     dec: int,
 ) -> dict[str, Any] | None:
-    """2. Trend Pullback to Confluence (ADX > 25 + >=2 of EMA20/50, S1/R1/Pivot, Fib 0.5-0.618)."""
+    """2. Trend Pullback to Confluence (ADX > 25 + TRAMA regime + EMA/Pivot/S-R/Fib)."""
     s1d = tf_map.get("1D")
     s4h = tf_map.get("4H")
     if not s4h or live_price <= 0:
@@ -733,6 +788,10 @@ def _detect_pullback_signal(
     adx_4h = _get_tf_field(s4h, "adx14") or 0.0
     if max(float(adx_1d), float(adx_4h)) < 25.0:
         return None
+
+    trama_4h_st = str(_get_tf_field(s4h, "trama_state", "") or "")
+    if trama_4h_st == "TRAMA Đi ngang (Sideway)":
+        return None  # Sideways filter: TRAMA flat means chop, skip pullback trend entries
 
     align_1d = str(_get_tf_field(s1d, "ma_alignment", ""))
     score_1d = summary.score_1d if summary.score_1d is not None else summary.weighted_score
@@ -743,20 +802,31 @@ def _detect_pullback_signal(
     else:
         return None
 
+    # Do not pull back Long into descending TRAMA or Short into rising TRAMA
+    if is_long and trama_4h_st == "Dưới TRAMA (Giảm)":
+        return None
+    if (not is_long) and trama_4h_st == "Trên TRAMA (Tăng)":
+        return None
+
     ema20 = _get_tf_field(s4h, "ema20")
     ema50 = _get_tf_field(s4h, "ema50")
+    trama_4h = _get_tf_field(s4h, "trama")
     s1 = _get_tf_field(s4h, "s1")
     r1 = _get_tf_field(s4h, "r1")
     pivot = _get_tf_field(s4h, "pivot")
+    sr_sup_4h = _get_tf_field(s4h, "sr_support")
+    sr_res_4h = _get_tf_field(s4h, "sr_resistance")
     sh20 = _get_tf_field(s4h, "swing_high_20")
     sl20 = _get_tf_field(s4h, "swing_low_20")
 
     factors: list[str] = []
     if any(lvl and abs(live_price - float(lvl)) / live_price <= 0.015 for lvl in (ema20, ema50)):
         factors.append("EMA20/50 4H")
-    key_sr = (s1, pivot) if is_long else (r1, pivot)
+    if trama_4h and abs(live_price - float(trama_4h)) / live_price <= 0.015:
+        factors.append("TRAMA(99) 4H")
+    key_sr = (s1, pivot, sr_sup_4h) if is_long else (r1, pivot, sr_res_4h)
     if any(lvl and abs(live_price - float(lvl)) / live_price <= 0.015 for lvl in key_sr):
-        factors.append("Hỗ trợ/Pivot" if is_long else "Kháng cự/Pivot")
+        factors.append("S/R-Pivot 4H")
     if sh20 and sl20 and float(sh20) > float(sl20):
         span = float(sh20) - float(sl20)
         fib_lo = float(sh20) - 0.65 * span if is_long else float(sl20) + 0.46 * span
@@ -770,6 +840,9 @@ def _detect_pullback_signal(
     if vol_4h is not None and float(vol_4h) > 1.25:
         return None  # High-volume dump/spike is not a calm pullback
 
+    conf = 84 if len(factors) >= 3 else 77
+    if (is_long and "Trên TRAMA" in trama_4h_st) or ((not is_long) and "Dưới TRAMA" in trama_4h_st):
+        conf += 3
     atr_pct = _get_tf_field(s4h, "atr_pct") or summary.atr_4h_pct
     sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, is_long, atr_pct, risk_usd, dec)
     return {
@@ -784,7 +857,7 @@ def _detect_pullback_signal(
         "tp1": tp1,
         "tp2": tp2,
         "capital_usd": cap,
-        "confidence": 80 if len(factors) == 3 else 75,
+        "confidence": min(92, conf),
         "regime": f"Trend ADX {max(float(adx_1d), float(adx_4h)):.0f}",
         "reason": f"Hồi thuận xu hướng về hợp lưu ({' + '.join(factors)})",
     }
@@ -797,7 +870,11 @@ def _detect_vcp_signal(
     risk_usd: float,
     dec: int,
 ) -> dict[str, Any] | None:
-    """3. Volatility Contraction Pattern (VCP / Bollinger Squeeze Breakout with Vol >= 1.5x)."""
+    """3. Volatility Contraction Pattern (VCP + LuxAlgo Volume Oscillator S/R Breaks & ATR 1D guard)."""
+    s1d = tf_map.get("1D")
+    atr_1d = _get_tf_field(s1d, "atr_pct")
+    high_vol_1d = atr_1d is not None and float(atr_1d) > 5.0
+
     for tf in ("4H", "1H"):
         snap = tf_map.get(tf)
         if not snap:
@@ -821,8 +898,23 @@ def _detect_vcp_signal(
         prev_lo = min(float(c["low"]) for c in prev10)
         c_p = float(last["close"])
         atr_pct = _get_tf_field(snap, "atr_pct")
+        sr_sig = str(_get_tf_field(snap, "sr_break_signal", "") or "")
+        vol_osc = _get_tf_field(snap, "vol_osc_pct")
+        trama_st = str(_get_tf_field(snap, "trama_state", "") or "")
 
         if c_p > prev_hi:
+            # Guard against weak-volume breakouts, wick traps, or late breakouts when ATR 1D > 5%
+            if sr_sig in {"Break Resistance (Vol yếu)", "Fakeout Kháng cự (Rút râu)"} or trama_st == "Dưới TRAMA (Giảm)":
+                continue
+            if high_vol_1d and sr_sig != "Break Resistance (Vol Xác nhận)" and float(vol_r) < 2.0:
+                continue
+            conf = 79
+            lux_note = ""
+            if sr_sig == "Break Resistance (Vol Xác nhận)" or (vol_osc is not None and float(vol_osc) > 20.0):
+                conf += 7
+                lux_note = f" + LuxAlgo Vol Osc {float(vol_osc or 0):+.0f}% Break"
+            if "Trên TRAMA" in trama_st:
+                conf += 2
             sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, True, atr_pct, risk_usd, dec)
             return {
                 "strategy": "VCP",
@@ -836,11 +928,22 @@ def _detect_vcp_signal(
                 "tp1": tp1,
                 "tp2": tp2,
                 "capital_usd": cap,
-                "confidence": 79,
+                "confidence": min(93, conf),
                 "regime": f"Breakout Vol {float(vol_r):.1f}x",
-                "reason": f"Thoát nền nén {tf} vượt đỉnh {prev_hi:.{dec}f} kèm Volume {float(vol_r):.1f}x",
+                "reason": f"Thoát nền nén {tf} vượt đỉnh {prev_hi:.{dec}f} kèm Volume {float(vol_r):.1f}x{lux_note}",
             }
         if c_p < prev_lo:
+            if sr_sig in {"Break Support (Vol yếu)", "Fakeout Hỗ trợ (Rút chân)"} or trama_st == "Trên TRAMA (Tăng)":
+                continue
+            if high_vol_1d and sr_sig != "Break Support (Vol Xác nhận)" and float(vol_r) < 2.0:
+                continue
+            conf = 79
+            lux_note = ""
+            if sr_sig == "Break Support (Vol Xác nhận)" or (vol_osc is not None and float(vol_osc) > 20.0):
+                conf += 7
+                lux_note = f" + LuxAlgo Vol Osc {float(vol_osc or 0):+.0f}% Break"
+            if "Dưới TRAMA" in trama_st:
+                conf += 2
             sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, False, atr_pct, risk_usd, dec)
             return {
                 "strategy": "VCP",
@@ -854,9 +957,9 @@ def _detect_vcp_signal(
                 "tp1": tp1,
                 "tp2": tp2,
                 "capital_usd": cap,
-                "confidence": 79,
+                "confidence": min(93, conf),
                 "regime": f"Breakdown Vol {float(vol_r):.1f}x",
-                "reason": f"Phá nền nén {tf} thủng đáy {prev_lo:.{dec}f} kèm Volume {float(vol_r):.1f}x",
+                "reason": f"Phá nền nén {tf} thủng đáy {prev_lo:.{dec}f} kèm Volume {float(vol_r):.1f}x{lux_note}",
             }
     return None
 
@@ -868,7 +971,7 @@ def _detect_mean_rev_signal(
     risk_usd: float,
     dec: int,
 ) -> dict[str, Any] | None:
-    """4. Mean Reversion + RSI Divergence when overextended outside EMA20 / BB."""
+    """4. Mean Reversion + RSI Divergence (captures V-shaped turns where TRAMA lags; avoids Vol-confirmed Breaks)."""
     s4h = tf_map.get("4H")
     adx_4h = float(_get_tf_field(s4h, "adx14") or 20.0)
     if adx_4h >= 34.0:
@@ -889,13 +992,25 @@ def _detect_mean_rev_signal(
         half = len(candles) // 2
         c1, c2 = candles[:half], candles[half:]
         atr_pct = _get_tf_field(snap, "atr_pct")
+        sr_sig = str(_get_tf_field(snap, "sr_break_signal", "") or "")
+        trama_st = str(_get_tf_field(snap, "trama_state", "") or "")
 
         # Bullish Mean Reversion + RSI Bullish Divergence
         stretched_low = (pct_ema20 is not None and float(pct_ema20) <= -2.2) or (bb_b is not None and float(bb_b) <= 0.08)
         if float(rsi) <= 30.0 and stretched_low:
+            if sr_sig == "Break Support (Vol Xác nhận)":
+                continue  # Don't fade a volume-confirmed S/R breakdown
             lo1, lo2 = min(float(c["low"]) for c in c1), min(float(c["low"]) for c in c2)
             r1, r2 = min(float(c["rsi14"]) for c in c1), min(float(c["rsi14"]) for c in c2)
             if lo2 <= lo1 * 1.002 and r2 > r1 + 1.5:
+                conf = 84
+                lux_note = ""
+                if "Fakeout Hỗ trợ" in sr_sig:
+                    conf += 5
+                    lux_note = " + Bull Wick S/R"
+                elif trama_st == "TRAMA Đi ngang (Sideway)":
+                    conf += 3
+                    lux_note = " + Biên TRAMA Sideway"
                 sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, True, atr_pct, risk_usd, dec)
                 return {
                     "strategy": "MEAN_REV",
@@ -909,17 +1024,27 @@ def _detect_mean_rev_signal(
                     "tp1": tp1,
                     "tp2": tp2,
                     "capital_usd": cap,
-                    "confidence": 84,
+                    "confidence": min(93, conf),
                     "regime": f"Oversold RSI {float(rsi):.1f}",
-                    "reason": f"Quá bán cực độ {tf} (RSI {float(rsi):.1f}) + phân kỳ dương RSI ({r1:.1f}->{r2:.1f})",
+                    "reason": f"Quá bán cực độ {tf} (RSI {float(rsi):.1f}) + phân kỳ dương RSI ({r1:.1f}->{r2:.1f}){lux_note}",
                 }
 
         # Bearish Mean Reversion + RSI Bearish Divergence
         stretched_high = (pct_ema20 is not None and float(pct_ema20) >= 2.2) or (bb_b is not None and float(bb_b) >= 0.92)
         if float(rsi) >= 70.0 and stretched_high:
+            if sr_sig == "Break Resistance (Vol Xác nhận)":
+                continue  # Don't fade a volume-confirmed S/R breakout
             hi1, hi2 = max(float(c["high"]) for c in c1), max(float(c["high"]) for c in c2)
             r1, r2 = max(float(c["rsi14"]) for c in c1), max(float(c["rsi14"]) for c in c2)
             if hi2 >= hi1 * 0.998 and r2 < r1 - 1.5:
+                conf = 84
+                lux_note = ""
+                if "Fakeout Kháng cự" in sr_sig:
+                    conf += 5
+                    lux_note = " + Bear Wick S/R"
+                elif trama_st == "TRAMA Đi ngang (Sideway)":
+                    conf += 3
+                    lux_note = " + Biên TRAMA Sideway"
                 sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, False, atr_pct, risk_usd, dec)
                 return {
                     "strategy": "MEAN_REV",
@@ -933,9 +1058,9 @@ def _detect_mean_rev_signal(
                     "tp1": tp1,
                     "tp2": tp2,
                     "capital_usd": cap,
-                    "confidence": 84,
+                    "confidence": min(93, conf),
                     "regime": f"Overbought RSI {float(rsi):.1f}",
-                    "reason": f"Quá mua cực độ {tf} (RSI {float(rsi):.1f}) + phân kỳ âm RSI ({r1:.1f}->{r2:.1f})",
+                    "reason": f"Quá mua cực độ {tf} (RSI {float(rsi):.1f}) + phân kỳ âm RSI ({r1:.1f}->{r2:.1f}){lux_note}",
                 }
     return None
 
@@ -949,7 +1074,7 @@ def _detect_orderflow_signal(
     dec: int,
     summary: AssetSummary | None = None,
 ) -> dict[str, Any] | None:
-    """5. Orderflow & Squeeze Fade on overcrowded Crypto Perpetuals."""
+    """5. Orderflow & Squeeze Fade anchored at Pivot/LuxAlgo S/R with TRAMA breakout protection."""
     if deriv is None or live_price <= 0:
         return None
     s1h = tf_map.get("1H")
@@ -963,15 +1088,30 @@ def _detect_orderflow_signal(
     taker = deriv.taker_buy_sell_ratio
     macd_1h = str(_get_tf_field(s1h, "macd_state", ""))
     p1h = str(_get_tf_field(s1h, "candle_pattern", ""))
+    sr_sig_1h = str(_get_tf_field(s1h, "sr_break_signal", "") or "")
+    trama_1h_st = str(_get_tf_field(s1h, "trama_state", "") or "")
     atr_pct = _get_tf_field(s1h, "atr_pct") or _get_tf_field(s4h, "atr_pct")
 
-    # Long Squeeze Fade (Short): crowded Longs + near resistance + 1H momentum weakening
-    # Guard: do NOT fade an extreme STRONG LONG (>= +5.5 across 5 TFs)
+    # Long Squeeze Fade (Short): crowded Longs + near resistance/LuxAlgo Res + 1H momentum weakening
     crowded_long = (funding is not None and funding >= 0.015) or (lsr is not None and lsr >= 1.6)
-    res_lvls = [_get_tf_field(s4h, "r1"), _get_tf_field(s1h, "r1"), _get_tf_field(s4h, "swing_high_20")]
+    res_lvls = [
+        _get_tf_field(s4h, "r1"),
+        _get_tf_field(s1h, "r1"),
+        _get_tf_field(s4h, "swing_high_20"),
+        _get_tf_field(s4h, "sr_resistance"),
+        _get_tf_field(s1h, "sr_resistance"),
+    ]
     near_res = any(lvl and abs(live_price - float(lvl)) / live_price <= 0.018 for lvl in res_lvls)
     bear_turn = ("Bearish Cross" in macd_1h) or (taker is not None and taker < 0.94) or (p1h in _REVERSAL_BEAR_PATTERNS)
-    if crowded_long and near_res and bear_turn and w_score < 5.5:
+    if (
+        crowded_long
+        and near_res
+        and bear_turn
+        and w_score < 5.5
+        and not (sr_sig_1h == "Break Resistance (Vol Xác nhận)" and trama_1h_st == "Trên TRAMA (Tăng)")
+    ):
+        conf = 81 + (5 if "Fakeout Kháng cự" in sr_sig_1h else 0)
+        lux_note = " + Bear Wick S/R" if "Fakeout Kháng cự" in sr_sig_1h else ""
         sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
             live_price, False, atr_pct, risk_usd, dec, min_sl_pct=2.5
         )
@@ -987,22 +1127,35 @@ def _detect_orderflow_signal(
             "tp1": tp1,
             "tp2": tp2,
             "capital_usd": cap,
-            "confidence": 81,
+            "confidence": min(92, conf),
             "regime": "Long Squeeze Fade",
-            "reason": f"Long quá tải (Funding {funding or 0:+.4f}% / LSR {lsr or 0:.2f}) tại kháng cự + gãy động lượng 1H",
+            "reason": f"Long quá tải (Funding {funding or 0:+.4f}% / LSR {lsr or 0:.2f}) tại kháng cự + gãy động lượng 1H{lux_note}",
         }
 
-    # Short Squeeze Fade (Long): crowded Shorts + near support + 1H momentum turning up
-    # Guard: do NOT catch falling knives into an extreme STRONG SHORT (<= -5.5 across 5 TFs)
+    # Short Squeeze Fade (Long): crowded Shorts + near support/LuxAlgo Sup + 1H momentum turning up
     crowded_short = (
         (funding is not None and funding <= -0.005)
         or (basis is not None and basis <= -0.05)
         or (lsr is not None and lsr <= 0.8)
     )
-    sup_lvls = [_get_tf_field(s4h, "s1"), _get_tf_field(s1h, "s1"), _get_tf_field(s4h, "swing_low_20")]
+    sup_lvls = [
+        _get_tf_field(s4h, "s1"),
+        _get_tf_field(s1h, "s1"),
+        _get_tf_field(s4h, "swing_low_20"),
+        _get_tf_field(s4h, "sr_support"),
+        _get_tf_field(s1h, "sr_support"),
+    ]
     near_sup = any(lvl and abs(live_price - float(lvl)) / live_price <= 0.018 for lvl in sup_lvls)
     bull_turn = ("Bullish Cross" in macd_1h) or (taker is not None and taker > 1.08) or (p1h in _REVERSAL_BULL_PATTERNS)
-    if crowded_short and near_sup and bull_turn and w_score > -5.5:
+    if (
+        crowded_short
+        and near_sup
+        and bull_turn
+        and w_score > -5.5
+        and not (sr_sig_1h == "Break Support (Vol Xác nhận)" and trama_1h_st == "Dưới TRAMA (Giảm)")
+    ):
+        conf = 81 + (5 if "Fakeout Hỗ trợ" in sr_sig_1h else 0)
+        lux_note = " + Bull Wick S/R" if "Fakeout Hỗ trợ" in sr_sig_1h else ""
         sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
             live_price, True, atr_pct, risk_usd, dec, min_sl_pct=2.5
         )
@@ -1018,9 +1171,9 @@ def _detect_orderflow_signal(
             "tp1": tp1,
             "tp2": tp2,
             "capital_usd": cap,
-            "confidence": 81,
+            "confidence": min(92, conf),
             "regime": "Short Squeeze Fade",
-            "reason": f"Short quá tải (Funding {funding or 0:+.4f}% / Basis {basis or 0:+.2f}%) + Taker Buy {taker or 1:.2f} đảo chiều 1H",
+            "reason": f"Short quá tải (Funding {funding or 0:+.4f}% / Basis {basis or 0:+.2f}%) + Taker Buy {taker or 1:.2f} đảo chiều 1H{lux_note}",
         }
     return None
 

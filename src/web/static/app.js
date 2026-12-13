@@ -1034,6 +1034,9 @@ function renderDetailDrawer() {
     ["ATR (14) %", `${fmtNum(tfData.atr_pct, 2)}%`, ""],
     ["ADX (14)", fmtNum(tfData.adx14, 1), ""],
     ["S1 / R1", `${fmtPrice(tfData.s1, sym)} / ${fmtPrice(tfData.r1, sym)}`, ""],
+    ["TRAMA (99)", tfData.trama ? `${fmtPrice(tfData.trama, sym)} (${tfData.trama_state || ""})` : "--", ""],
+    ["S/R Breaks (LuxAlgo)", `${tfData.sr_support ? fmtPrice(tfData.sr_support, sym) : "--"} / ${tfData.sr_resistance ? fmtPrice(tfData.sr_resistance, sym) : "--"} · ${tfData.sr_break_signal || "Trong biên"}`, ""],
+    ["Vol Osc (5/10)", tfData.vol_osc_pct !== null && tfData.vol_osc_pct !== undefined ? `${tfData.vol_osc_pct >= 0 ? "+" : ""}${fmtNum(tfData.vol_osc_pct, 1)}%` : "--", tfData.vol_osc_pct > 20 ? "pos" : ""],
     ["Trigger 1H", summ ? summ.trigger_1h : "--", ""],
   ];
 
@@ -1065,6 +1068,7 @@ function updateChartHud(candles, idx, sym) {
     `C <strong class="${clsSign(chg)}">${fmtPrice(c.close, sym)} (${fmtPct(chg)})</strong> ` +
     `| Vol <strong>${fmtNum(c.volume, 0)}</strong>` +
     (c.ema20 ? ` | EMA20 <span style="color:#38bdf8">${fmtPrice(c.ema20, sym)}</span>` : "") +
+    (c.trama ? ` | TRAMA <span style="color:#c084fc">${fmtPrice(c.trama, sym)}</span>` : "") +
     (c.rsi14 ? ` | RSI <span style="color:#a78bfa">${fmtNum(c.rsi14, 1)}</span>` : "");
 }
 
@@ -1115,6 +1119,10 @@ function drawCandlestickAndRsi(tfData, sym) {
       minP = Math.min(minP, c.ema50);
       maxP = Math.max(maxP, c.ema50);
     }
+    if (c.trama) {
+      minP = Math.min(minP, c.trama);
+      maxP = Math.max(maxP, c.trama);
+    }
   }
   const span = Math.max(maxP - minP, minP * 0.004 || 1);
   minP -= span * 0.06;
@@ -1159,6 +1167,8 @@ function drawCandlestickAndRsi(tfData, sym) {
   };
   drawRefLine(tfData.r1, "rgba(240, 93, 94, 0.72)", `R1 ${fmtPrice(tfData.r1, sym)}`, false);
   drawRefLine(tfData.s1, "rgba(34, 197, 139, 0.72)", `S1 ${fmtPrice(tfData.s1, sym)}`, true);
+  drawRefLine(tfData.sr_resistance, "rgba(251, 113, 133, 0.85)", `LuxRes ${fmtPrice(tfData.sr_resistance, sym)}`, false);
+  drawRefLine(tfData.sr_support, "rgba(45, 212, 191, 0.85)", `LuxSup ${fmtPrice(tfData.sr_support, sym)}`, true);
 
   // Volume Histogram + Candlesticks
   candles.forEach((c, idx) => {
@@ -1211,6 +1221,7 @@ function drawCandlestickAndRsi(tfData, sym) {
   };
   drawLine("ema20", "#38bdf8");
   drawLine("ema50", "#e6a832");
+  drawLine("trama", "#c084fc");
 
   // Hover crosshair
   if (state.hoverCandleIdx !== null && state.hoverCandleIdx >= 0 && state.hoverCandleIdx < candles.length) {

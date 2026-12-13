@@ -655,6 +655,82 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertEqual(of_sigs[0]["direction"], "Long")
         self.assertGreaterEqual(of_sigs[0]["sl_pct"], 2.5)
 
+    def test_luxalgo_trama_and_sr_breaks_improve_five_strategies(self) -> None:
+        vcp_candles = (
+            [{"open": 100.0, "high": 105.0, "low": 95.0, "close": 101.0, "volume": 100.0, "rsi14": 50.0, "is_closed": True} for _ in range(6)]
+            + [{"open": 101.0, "high": 103.0, "low": 100.0, "close": 102.0, "volume": 80.0, "rsi14": 53.0, "is_closed": True} for _ in range(5)]
+            + [{"open": 102.5, "high": 107.0, "low": 102.0, "close": 106.5, "volume": 220.0, "rsi14": 64.0, "is_closed": True}]
+        )
+        sfp_candles = [
+            {"open": 102.0, "high": 104.0, "low": 100.0, "close": 101.5, "volume": 100.0, "rsi14": 48.0, "is_closed": True}
+            for _ in range(15)
+        ] + [
+            {"open": 100.2, "high": 102.0, "low": 99.1, "close": 101.2, "volume": 180.0, "rsi14": 52.0, "is_closed": True}
+        ]
+
+        tsm = AssetSummary(
+            symbol="TSM", name="TSM", category="us_stock", currency="USD",
+            current_price=106.5, change_1h_pct=1.0, change_1d_pct=2.0, score_1m=3.0, score_1w=4.0,
+            score_1d=5.0, score_4h=4.0, score_1h=5.0, weighted_score=4.5, rating_5_tier="MILD LONG",
+            trigger_1h="", rsi_4h=58.0, rsi_1d=55.0, ema20_4h=103.0, ema50_4h=101.0, atr_4h_pct=2.0,
+            support_near=100.0, resistance_near=110.0, suggested_sl_pct=3.0,
+            suggested_position_usd=3333.0, tp1_price=111.0, tp2_price=114.0, alerts="", source_summary="Test",
+        )
+        # 1. VCP blocked when S/R Break has weak volume or high ATR 1D (>5%) trap
+        weak_vcp_map = {
+            "1D": {"atr_pct": 5.8},
+            "4H": {"candles": vcp_candles, "vol_ratio": 1.7, "bb_width_pct": 3.8, "atr_pct": 2.0, "sr_break_signal": "Break Resistance (Vol yếu)", "trama_state": "Trên TRAMA (Tăng)"},
+        }
+        self.assertEqual([s for s in scan_five_strategies([tsm], [], {"TSM": weak_vcp_map}, {"TSM": 106.5}) if s["strategy"] == "VCP"], [])
+
+        # 2. VCP boosted when LuxAlgo Vol Osc confirms break
+        strong_vcp_map = {
+            "1D": {"atr_pct": 3.2},
+            "4H": {"candles": vcp_candles, "vol_ratio": 2.1, "bb_width_pct": 3.8, "atr_pct": 2.0, "sr_break_signal": "Break Resistance (Vol Xác nhận)", "vol_osc_pct": 34.0, "trama_state": "Trên TRAMA (Tăng)"},
+        }
+        vcp_sigs = [s for s in scan_five_strategies([tsm], [], {"TSM": strong_vcp_map}, {"TSM": 106.5}) if s["strategy"] == "VCP"]
+        self.assertEqual(len(vcp_sigs), 1)
+        self.assertGreaterEqual(vcp_sigs[0]["confidence"], 86)
+
+        # 3. PULLBACK blocked on sideways TRAMA (chop filter), allowed on rising TRAMA + S/R LuxAlgo confluence
+        nvda = AssetSummary(
+            symbol="NVDA", name="NVDA", category="us_stock", currency="USD",
+            current_price=104.5, change_1h_pct=0.2, change_1d_pct=1.0, score_1m=4.0, score_1w=4.0,
+            score_1d=4.5, score_4h=3.5, score_1h=2.0, weighted_score=4.0, rating_5_tier="MILD LONG",
+            trigger_1h="", rsi_4h=54.0, rsi_1d=55.0, ema20_4h=104.0, ema50_4h=103.5, atr_4h_pct=2.0,
+            support_near=103.0, resistance_near=108.0, suggested_sl_pct=3.0,
+            suggested_position_usd=3333.0, tp1_price=109.0, tp2_price=112.0, alerts="", source_summary="Test",
+        )
+        pb_sideway = {
+            "1D": {"adx14": 28.0, "ma_alignment": "Bullish Stack"},
+            "4H": {"adx14": 27.0, "trama_state": "TRAMA Đi ngang (Sideway)", "ema20": 104.0, "s1": 104.2, "vol_ratio": 0.7},
+        }
+        self.assertEqual([s for s in scan_five_strategies([nvda], [], {"NVDA": pb_sideway}, {"NVDA": 104.5}) if s["strategy"] == "PULLBACK"], [])
+
+        pb_trend = {
+            "1D": {"adx14": 28.0, "ma_alignment": "Bullish Stack"},
+            "4H": {"adx14": 27.0, "trama": 104.2, "trama_state": "Trên TRAMA (Tăng)", "sr_support": 104.3, "vol_ratio": 0.7, "atr_pct": 2.0},
+        }
+        pb_sigs = [s for s in scan_five_strategies([nvda], [], {"NVDA": pb_trend}, {"NVDA": 104.5}) if s["strategy"] == "PULLBACK"]
+        self.assertEqual(len(pb_sigs), 1)
+        self.assertIn("TRAMA(99) 4H", pb_sigs[0]["reason"])
+
+        # 4. SFP blocked on Vol-confirmed Breakdown, boosted on Fakeout Bull Wick
+        eth = AssetSummary(
+            symbol="ETH", name="ETH", category="crypto", currency="USD",
+            current_price=101.2, change_1h_pct=0.2, change_1d_pct=0.5, score_1m=1.0, score_1w=1.0,
+            score_1d=1.0, score_4h=2.0, score_1h=2.0, weighted_score=1.5, rating_5_tier="MILD LONG",
+            trigger_1h="", rsi_4h=48.0, rsi_1d=50.0, ema20_4h=101.0, ema50_4h=100.0, atr_4h_pct=1.8,
+            support_near=99.0, resistance_near=105.0, suggested_sl_pct=3.0,
+            suggested_position_usd=1666.0, tp1_price=105.0, tp2_price=108.0, alerts="", source_summary="Test",
+        )
+        sfp_trap = {"4H": {"candles": sfp_candles, "atr_pct": 1.8, "sr_break_signal": "Break Support (Vol Xác nhận)"}}
+        self.assertEqual([s for s in scan_five_strategies([eth], [], {"ETH": sfp_trap}, {"ETH": 101.2}) if s["strategy"] == "SFP"], [])
+        sfp_wick = {"4H": {"candles": sfp_candles, "atr_pct": 1.8, "sr_break_signal": "Fakeout Hỗ trợ (Rút chân)", "trama_state": "Trên TRAMA (Tăng)"}}
+        sfp_sigs = [s for s in scan_five_strategies([eth], [], {"ETH": sfp_wick}, {"ETH": 101.2}) if s["strategy"] == "SFP"]
+        self.assertEqual(len(sfp_sigs), 1)
+        self.assertGreaterEqual(sfp_sigs[0]["confidence"], 88)
+
 
 if __name__ == "__main__":
     unittest.main()
