@@ -57,6 +57,57 @@ class AlertDecision:
     order_key: str
     level: str
     message: str
+    order_id: int = 0
+    reply_markup: dict[str, Any] | None = None
+
+
+def build_order_alert_keyboard(order_id: int, level: str) -> dict[str, Any] | None:
+    """Build Telegram InlineKeyboardMarkup with confirmation buttons for order alerts."""
+    if not order_id or int(order_id) <= 0:
+        return None
+    oid = int(order_id)
+    lvl = str(level or "").upper()
+    if lvl in {"HIT_SL", "NEAR_SL"}:
+        return {
+            "inline_keyboard": [
+                [{"text": "✅ Đồng ý chốt/cắt lệnh", "callback_data": f"ord:close:{oid}"}],
+                [{"text": "❌ Giữ nguyên", "callback_data": f"ord:keep:{oid}"}],
+            ]
+        }
+    if lvl == "SOFT_SL_WARNING":
+        return {
+            "inline_keyboard": [
+                [{"text": "✅ Đồng ý cắt Soft SL / Chốt lệnh", "callback_data": f"ord:soft:{oid}"}],
+                [{"text": "❌ Giữ nguyên", "callback_data": f"ord:keep:{oid}"}],
+            ]
+        }
+    if lvl == "HIT_TP1":
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": "✅ Đồng ý chốt 50% TP1 + BE", "callback_data": f"ord:tp1:{oid}"},
+                    {"text": "💰 Chốt hết 100%", "callback_data": f"ord:close:{oid}"},
+                ],
+                [{"text": "❌ Giữ nguyên", "callback_data": f"ord:keep:{oid}"}],
+            ]
+        }
+    if lvl == "HIT_TP2":
+        return {
+            "inline_keyboard": [
+                [{"text": "✅ Đồng ý chốt lời TP2", "callback_data": f"ord:close:{oid}"}],
+                [{"text": "❌ Giữ tiếp", "callback_data": f"ord:keep:{oid}"}],
+            ]
+        }
+    if lvl == "HIT_ENTRY":
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": "✅ Đồng ý khớp lệnh", "callback_data": f"ord:fill:{oid}"},
+                    {"text": "🗑️ Hủy lệnh chờ", "callback_data": f"ord:cancel:{oid}"},
+                ]
+            ]
+        }
+    return None
 
 
 class AlertDeduplicator:
@@ -118,6 +169,8 @@ class AlertDeduplicator:
                             order_key=order_key,
                             level=level,
                             message=format_order_alert_html(order, level),
+                            order_id=int(order.row_num),
+                            reply_markup=build_order_alert_keyboard(int(order.row_num), level),
                         )
                     )
 
@@ -148,7 +201,7 @@ def format_order_alert_html(order: ActiveOrderStatus, level: str) -> str:
 
     return (
         f"{title}\n"
-        f"Mã: <b>{_esc(order.symbol)}</b> ({_esc(order.timeframe)}) — {_esc(order.direction)}\n"
+        f"Mã: <b>{_esc(order.symbol)}</b> (#{int(order.row_num)}) ({_esc(order.timeframe)}) — {_esc(order.direction)}\n"
         f"Trạng thái: {_esc(order.status)}\n"
         f"Giá Live: <b>{_fmt_num(order.live_price, dec)}</b> | Entry: {_fmt_num(order.entry, dec)} | SL: {_fmt_num(order.sl, dec)}\n"
         f"TP1: {_fmt_num(order.tp1, dec)} | TP2: {_fmt_num(order.tp2, dec)}"
@@ -419,35 +472,68 @@ class TelegramNotifier:
         chat_id: str | None = None,
         parse_mode: str = "HTML",
         disable_notification: bool = False,
+        reply_markup: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         target_chat = (chat_id or self.chat_id).strip()
         if not target_chat:
             raise ValueError("Missing TELEGRAM_CHAT_ID")
         # Telegram hard limit is 4096 chars per message.
         clipped = text if len(text) <= 4000 else text[:3980] + "\n... (đã rút gọn)"
+        payload: dict[str, Any] = {
+            "chat_id": target_chat,
+            "text": clipped,
+            "parse_mode": parse_mode,
+            "disable_web_page_preview": True,
+            "disable_notification": disable_notification,
+        }
+        if reply_markup is not None:
+            payload["reply_markup"] = reply_markup
+        return self._call("sendMessage", payload)
+
+    def answer_callback_query(
+        self,
+        callback_query_id: str,
+        text: str = "",
+        show_alert: bool = False,
+    ) -> dict[str, Any]:
+        if not callback_query_id:
+            return {"ok": False}
         return self._call(
-            "sendMessage",
+            "answerCallbackQuery",
             {
-                "chat_id": target_chat,
-                "text": clipped,
-                "parse_mode": parse_mode,
-                "disable_web_page_preview": True,
-                "disable_notification": disable_notification,
+                "callback_query_id": callback_query_id,
+                "text": str(text or "")[:190],
+                "show_alert": bool(show_alert),
             },
         )
 
+    def edit_message_reply_markup(
+        self,
+        chat_id: str | int,
+        message_id: int,
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "chat_id": chat_id,
+            "message_id": int(message_id),
+            "reply_markup": reply_markup if reply_markup is not None else {"inline_keyboard": []},
+        }
+        return self._call("editMessageReplyMarkup", payload)
+
 
 class TelegramBotPoller:
-    """Long-polling background listener for 2-way Telegram commands (/tomtat, /gia, /lenh, /khungngan)."""
+    """Long-polling background listener for 2-way Telegram commands and inline button callbacks."""
 
     def __init__(
         self,
         notifier: TelegramNotifier,
         state_provider: Callable[[], dict[str, Any]],
         allowed_chat_ids: set[str] | None = None,
+        action_handler: Callable[[str], dict[str, Any]] | None = None,
     ) -> None:
         self.notifier = notifier
         self.state_provider = state_provider
+        self.action_handler = action_handler
         raw_allowed = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").strip()
         parsed_allowed = {c.strip() for c in raw_allowed.split(",") if c.strip()}
         if notifier.chat_id:
@@ -535,6 +621,26 @@ class TelegramBotPoller:
             return format_asset_detail_html(match, short_match, asset_snapshots.get(match.symbol, {}), updated)
         return "Lệnh không nhận diện được. Nhắn <code>/help</code> để xem danh sách lệnh."
 
+    def handle_callback(self, callback_data: str) -> dict[str, Any]:
+        """Handle inline button callback data cleanly (testable without network)."""
+        if self.action_handler is None:
+            return {
+                "ok": False,
+                "toast": "Chức năng xử lý nút chưa được kết nối.",
+                "show_alert": True,
+                "clear_buttons": False,
+            }
+        try:
+            return self.action_handler(str(callback_data or "").strip())
+        except Exception as exc:
+            logger.warning("Telegram callback handler error: %s", exc)
+            return {
+                "ok": False,
+                "toast": f"Lỗi xử lý lệnh: {exc}",
+                "show_alert": True,
+                "clear_buttons": False,
+            }
+
     def _persist_paired_chat_id(self, chat_id: str) -> None:
         env_path: Path = ROOT_DIR / ".env"
         if not env_path.exists():
@@ -566,12 +672,55 @@ class TelegramBotPoller:
             try:
                 data = self.notifier._call(
                     "getUpdates",
-                    {"offset": self._offset, "timeout": 20, "allowed_updates": ["message"]},
+                    {
+                        "offset": self._offset,
+                        "timeout": 20,
+                        "allowed_updates": ["message", "callback_query"],
+                    },
                     timeout=28.0,
                 )
                 self.last_error = None
                 for upd in data.get("result") or []:
                     self._offset = max(self._offset, int(upd.get("update_id", 0)) + 1)
+
+                    cq = upd.get("callback_query")
+                    if cq:
+                        cq_id = str(cq.get("id") or "")
+                        cq_data = str(cq.get("data") or "").strip()
+                        cq_msg = cq.get("message") or {}
+                        cq_chat_obj = cq_msg.get("chat") or {}
+                        cq_chat_id = str(cq_chat_obj.get("id") or (cq.get("from") or {}).get("id") or "")
+                        cq_msg_id = cq_msg.get("message_id")
+                        if self.allowed_chat_ids and cq_chat_id not in self.allowed_chat_ids:
+                            logger.info("Ignored Telegram callback from unauthorized chat_id=%s", cq_chat_id)
+                            try:
+                                self.notifier.answer_callback_query(
+                                    cq_id, "⛔ Chat chưa được cấp quyền thao tác.", show_alert=True
+                                )
+                            except Exception:
+                                pass
+                            continue
+                        res = self.handle_callback(cq_data)
+                        try:
+                            self.notifier.answer_callback_query(
+                                cq_id,
+                                text=str(res.get("toast") or "Đã xử lý"),
+                                show_alert=bool(res.get("show_alert", False)),
+                            )
+                        except Exception as exc:
+                            logger.debug("Failed answering callback query: %s", exc)
+                        if res.get("clear_buttons") and cq_chat_id and cq_msg_id:
+                            try:
+                                self.notifier.edit_message_reply_markup(cq_chat_id, int(cq_msg_id), None)
+                            except Exception as exc:
+                                logger.debug("Failed clearing inline keyboard: %s", exc)
+                        if res.get("reply_html") and cq_chat_id:
+                            try:
+                                self.notifier.send_message(str(res["reply_html"]), chat_id=cq_chat_id)
+                            except Exception as exc:
+                                logger.warning("Failed sending callback confirmation message: %s", exc)
+                        continue
+
                     msg = upd.get("message") or {}
                     text = str(msg.get("text") or "").strip()
                     chat_obj = msg.get("chat") or {}

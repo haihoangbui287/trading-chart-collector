@@ -978,6 +978,20 @@ class OrdersStore:
 
         return events
 
+    @staticmethod
+    def _compute_exit_metrics(o: dict[str, Any], exit_price: float) -> tuple[float, float, str]:
+        """Compute (remaining_pnl_usd, total_pnl_usd, closed_status) for an open order."""
+        direction = str(o.get("direction") or "")
+        is_short = "short" in direction.lower()
+        entry = float(o["entry"])
+        capital = float(o["capital_usd"]) if o.get("capital_usd") is not None else None
+        partial_pnl = float(o.get("realized_partial_pnl") or 0.0)
+        move = (entry - exit_price) if is_short else (exit_price - entry)
+        rem_pnl = (capital * (move / entry)) if (capital is not None and entry > 0) else 0.0
+        total_pnl = round(partial_pnl + rem_pnl, 2)
+        closed_status = "Chốt lời" if total_pnl > 0 else ("Cắt lỗ" if total_pnl < 0 else "Đóng tay")
+        return rem_pnl, total_pnl, closed_status
+
     def close_order_soft_sl(self, order_id: int, live_price: float, reason: str) -> dict[str, Any] | None:
         """Auto-close an open order on a Soft SL trigger and record realized PnL & reflection."""
         o = self.get_order(order_id)
@@ -987,15 +1001,8 @@ class OrdersStore:
         now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M")
         sym = str(o["symbol"]).upper()
         direction = str(o["direction"])
-        is_short = "short" in direction.lower()
-        entry = float(o["entry"])
-        capital = float(o["capital_usd"]) if o["capital_usd"] is not None else None
-        partial_pnl = float(o.get("realized_partial_pnl") or 0.0)
         dec = 0 if sym == "FPT" else 2
-        move = (entry - live_price) if is_short else (live_price - entry)
-        rem_pnl = (capital * (move / entry)) if (capital is not None and entry > 0) else 0.0
-        total_pnl = round(partial_pnl + rem_pnl, 2)
-        new_status = "Chốt lời" if total_pnl > 0 else "Cắt lỗ"
+        _, total_pnl, new_status = self._compute_exit_metrics(o, float(live_price))
         note = str(o.get("note") or "").strip()
         tag = (
             f"[Auto-SoftSL @ {live_price:.{dec}f} lúc {now_str}: ${total_pnl:+.2f} | "
@@ -1010,6 +1017,237 @@ class OrdersStore:
             conn.commit()
         detail = f"Auto Soft SL tại {live_price:.{dec}f} ({reason}) | PnL: ${total_pnl:+.2f}"
         return self.record_execution_event(order_id, sym, "AUTO_SOFT_SL", live_price, total_pnl, detail)
+
+    def confirm_order_from_telegram(
+        self,
+        order_id: int,
+        action: str,
+        live_price: float | None = None,
+    ) -> dict[str, Any]:
+        """Apply an interactive Telegram button confirmation (close, soft, tp1, fill, cancel, keep)."""
+        act = str(action or "").strip().lower()
+        o = self.get_order(order_id)
+        if not o:
+            return {
+                "ok": False,
+                "changed": False,
+                "clear_buttons": True,
+                "show_alert": True,
+                "toast": f"Không tìm thấy lệnh #{order_id}.",
+            }
+        sym = str(o["symbol"]).upper()
+        status = str(o["status"])
+        direction = str(o["direction"])
+        dec = 0 if sym == "FPT" else 2
+        tz = ZoneInfo(self.timezone_name)
+        now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M")
+        note = str(o.get("note") or "").strip()
+
+        if act == "keep":
+            return {
+                "ok": True,
+                "changed": False,
+                "clear_buttons": True,
+                "show_alert": False,
+                "action": "keep",
+                "order_id": order_id,
+                "symbol": sym,
+                "toast": f"Đã giữ nguyên lệnh #{order_id} ({sym}).",
+            }
+
+        if act in {"close", "soft"}:
+            if status != "Đang mở":
+                return {
+                    "ok": False,
+                    "changed": False,
+                    "clear_buttons": True,
+                    "show_alert": True,
+                    "toast": f"Lệnh #{order_id} ({sym}) hiện đang '{status}', không thể chốt.",
+                }
+            exit_p = float(live_price) if (live_price is not None and live_price > 0) else float(o["entry"])
+            _, total_pnl, new_status = self._compute_exit_metrics(o, exit_p)
+            ev_type = "TELEGRAM_SOFT_SL" if act == "soft" else "TELEGRAM_CLOSE"
+            kind_lbl = "Soft SL" if act == "soft" else "chốt lệnh"
+            tag = (
+                f"[Telegram Đồng ý {kind_lbl} @ {exit_p:.{dec}f} lúc {now_str}: ${total_pnl:+.2f} | "
+                f"Phản tư: {direction} ({o['timeframe']}) -> Đóng theo xác nhận nút Telegram]"
+            )
+            new_note = f"{note} {tag}".strip()
+            with self._lock, self._connect() as conn:
+                cur = conn.execute(
+                    "UPDATE orders SET status = ?, exit_price = ?, pnl_usd = ?, note = ? WHERE id = ? AND status = 'Đang mở'",
+                    (new_status, round(exit_p, dec), total_pnl, new_note, order_id),
+                )
+                conn.commit()
+            if cur.rowcount <= 0:
+                return {
+                    "ok": False,
+                    "changed": False,
+                    "clear_buttons": True,
+                    "show_alert": True,
+                    "toast": f"Lệnh #{order_id} ({sym}) đã được đóng trước đó.",
+                }
+            detail = f"Xác nhận Telegram ({kind_lbl}) tại {exit_p:.{dec}f} | Kết quả: {new_status} | PnL: ${total_pnl:+.2f}"
+            ev = self.record_execution_event(order_id, sym, ev_type, exit_p, total_pnl, detail)
+            return {
+                "ok": True,
+                "changed": True,
+                "clear_buttons": True,
+                "show_alert": False,
+                "action": act,
+                "order_id": order_id,
+                "symbol": sym,
+                "status": new_status,
+                "exit_price": round(exit_p, dec),
+                "pnl_usd": total_pnl,
+                "event": ev,
+                "toast": f"Đã chốt #{order_id} ({sym}) @ {exit_p:.{dec}f} ({total_pnl:+.2f}$)",
+            }
+
+        if act == "tp1":
+            if status != "Đang mở":
+                return {
+                    "ok": False,
+                    "changed": False,
+                    "clear_buttons": True,
+                    "show_alert": True,
+                    "toast": f"Lệnh #{order_id} ({sym}) không ở trạng thái Đang mở.",
+                }
+            if bool(o.get("tp1_hit")):
+                return {
+                    "ok": False,
+                    "changed": False,
+                    "clear_buttons": True,
+                    "show_alert": False,
+                    "toast": f"Lệnh #{order_id} ({sym}) đã chốt TP1 trước đó rồi.",
+                }
+            exit_p = float(live_price) if (live_price is not None and live_price > 0) else float(o.get("tp1") or o["entry"])
+            entry = float(o["entry"])
+            is_short = "short" in direction.lower()
+            capital = float(o["capital_usd"]) if o.get("capital_usd") is not None else None
+            partial_pnl = float(o.get("realized_partial_pnl") or 0.0)
+            move = (entry - exit_p) if is_short else (exit_p - entry)
+            half_cap = (capital * 0.5) if capital is not None else None
+            rem_cap = round(capital - half_cap, 2) if (capital is not None and half_cap is not None) else None
+            banked = round((half_cap * (move / entry)), 2) if (half_cap is not None and entry > 0) else 0.0
+            new_partial = round(partial_pnl + banked, 2)
+            tag = f"[Telegram Chốt 50% TP1 @ {exit_p:.{dec}f} lúc {now_str}: +${banked:.2f}, dời SL -> BE {entry:.{dec}f}]"
+            new_note = f"{note} {tag}".strip()
+            with self._lock, self._connect() as conn:
+                cur = conn.execute(
+                    """
+                    UPDATE orders
+                    SET capital_usd = ?, sl = ?, tp1_hit = 1, realized_partial_pnl = ?, note = ?
+                    WHERE id = ? AND status = 'Đang mở' AND COALESCE(tp1_hit, 0) = 0
+                    """,
+                    (rem_cap, entry, new_partial, new_note, order_id),
+                )
+                conn.commit()
+            if cur.rowcount <= 0:
+                return {
+                    "ok": False,
+                    "changed": False,
+                    "clear_buttons": True,
+                    "show_alert": False,
+                    "toast": f"Lệnh #{order_id} ({sym}) đã được cập nhật trước đó.",
+                }
+            detail = f"Telegram chốt 50% TP1 tại {exit_p:.{dec}f} (${banked:+.2f}), dời SL về hòa vốn {entry:.{dec}f}"
+            ev = self.record_execution_event(order_id, sym, "TELEGRAM_TP1_50PCT", exit_p, banked, detail)
+            return {
+                "ok": True,
+                "changed": True,
+                "clear_buttons": True,
+                "show_alert": False,
+                "action": "tp1",
+                "order_id": order_id,
+                "symbol": sym,
+                "status": "Đang mở (TP1 50%+BE)",
+                "exit_price": round(exit_p, dec),
+                "pnl_usd": banked,
+                "event": ev,
+                "toast": f"Đã chốt 50% TP1 #{order_id} ({sym}) + dời SL BE",
+            }
+
+        if act == "fill":
+            if status != "Chờ khớp":
+                return {
+                    "ok": False,
+                    "changed": False,
+                    "clear_buttons": True,
+                    "show_alert": True,
+                    "toast": f"Lệnh #{order_id} ({sym}) không còn ở trạng thái Chờ khớp.",
+                }
+            fill_p = float(live_price) if (live_price is not None and live_price > 0) else float(o["entry"])
+            tag = f"[Telegram Đồng ý khớp @ {fill_p:.{dec}f} lúc {now_str}]"
+            new_note = f"{note} {tag}".strip()
+            with self._lock, self._connect() as conn:
+                cur = conn.execute(
+                    "UPDATE orders SET status = 'Đang mở', note = ? WHERE id = ? AND status = 'Chờ khớp'",
+                    (new_note, order_id),
+                )
+                conn.commit()
+            if cur.rowcount <= 0:
+                return {"ok": False, "changed": False, "clear_buttons": True, "show_alert": False, "toast": "Lệnh đã thay đổi trạng thái."}
+            detail = f"Xác nhận khớp lệnh qua Telegram tại {fill_p:.{dec}f}"
+            ev = self.record_execution_event(order_id, sym, "TELEGRAM_FILL", fill_p, None, detail)
+            return {
+                "ok": True,
+                "changed": True,
+                "clear_buttons": True,
+                "show_alert": False,
+                "action": "fill",
+                "order_id": order_id,
+                "symbol": sym,
+                "status": "Đang mở",
+                "exit_price": round(fill_p, dec),
+                "pnl_usd": None,
+                "event": ev,
+                "toast": f"Đã khớp lệnh #{order_id} ({sym}) @ {fill_p:.{dec}f}",
+            }
+
+        if act == "cancel":
+            if status != "Chờ khớp":
+                return {
+                    "ok": False,
+                    "changed": False,
+                    "clear_buttons": True,
+                    "show_alert": True,
+                    "toast": f"Lệnh #{order_id} ({sym}) không còn ở trạng thái Chờ khớp.",
+                }
+            tag = f"[Telegram Hủy lệnh chờ lúc {now_str}]"
+            new_note = f"{note} {tag}".strip()
+            with self._lock, self._connect() as conn:
+                cur = conn.execute(
+                    "UPDATE orders SET status = 'Đã hủy', note = ? WHERE id = ? AND status = 'Chờ khớp'",
+                    (new_note, order_id),
+                )
+                conn.commit()
+            if cur.rowcount <= 0:
+                return {"ok": False, "changed": False, "clear_buttons": True, "show_alert": False, "toast": "Lệnh đã thay đổi trạng thái."}
+            detail = f"Hủy lệnh chờ #{order_id} ({sym}) qua Telegram"
+            ev = self.record_execution_event(order_id, sym, "TELEGRAM_CANCEL", float(o["entry"]), None, detail)
+            return {
+                "ok": True,
+                "changed": True,
+                "clear_buttons": True,
+                "show_alert": False,
+                "action": "cancel",
+                "order_id": order_id,
+                "symbol": sym,
+                "status": "Đã hủy",
+                "exit_price": None,
+                "pnl_usd": None,
+                "event": ev,
+                "toast": f"Đã hủy lệnh chờ #{order_id} ({sym})",
+            }
+
+        return {
+            "ok": False,
+            "changed": False,
+            "clear_buttons": False,
+            "show_alert": True,
+            "toast": f"Thao tác không hợp lệ: {act}",
+        }
 
     def export_state(self) -> dict[str, Any]:
         """Export full SQLite order state + performance + settings for Google Sheets backup."""

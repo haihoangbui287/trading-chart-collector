@@ -7,7 +7,13 @@ from fastapi.testclient import TestClient
 
 from src.config import load_config
 from src.models import ActiveOrderStatus, AssetSummary, CryptoDerivativesSnapshot, ShortTimeframeSummary
-from src.telegram.bot import AlertDeduplicator, TelegramBotPoller, TelegramNotifier, format_strategy_leaderboard_html
+from src.telegram.bot import (
+    AlertDeduplicator,
+    TelegramBotPoller,
+    TelegramNotifier,
+    build_order_alert_keyboard,
+    format_strategy_leaderboard_html,
+)
 from src.web.bot_strategy import (
     assess_portfolio_context,
     compute_five_strategy_levels,
@@ -798,6 +804,142 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertEqual(len(sigs_1w), 1)
         self.assertEqual(sigs_1w[0]["timeframe"], "1W")
         self.assertEqual(sigs_1w[0]["timeframe_note"], "Khung Tuần (1W)")
+
+    def test_telegram_alert_confirm_buttons_sync_web_and_sheet(self) -> None:
+        # 1. AlertDeduplicator attaches inline confirmation keyboard for NEAR_SL / HIT_TP1 / HIT_ENTRY
+        dedup = AlertDeduplicator(cooldown_seconds=1800.0)
+        decisions = dedup.evaluate([_sample_order(row_num=23, dist_sl=0.65)], now_ts=1000.0)
+        self.assertEqual(len(decisions), 1)
+        self.assertIsNotNone(decisions[0].reply_markup)
+        flat_cbs = [btn["callback_data"] for row in decisions[0].reply_markup["inline_keyboard"] for btn in row]
+        self.assertIn("ord:close:23", flat_cbs)
+        self.assertIn("ord:keep:23", flat_cbs)
+
+        tp1_kb = build_order_alert_keyboard(15, "HIT_TP1")
+        self.assertEqual(tp1_kb["inline_keyboard"][0][0]["callback_data"], "ord:tp1:15")
+        self.assertEqual(tp1_kb["inline_keyboard"][0][1]["callback_data"], "ord:close:15")
+
+        soft_kb = build_order_alert_keyboard(23, "SOFT_SL_WARNING")
+        self.assertEqual(soft_kb["inline_keyboard"][0][0]["callback_data"], "ord:soft:23")
+
+        # 2. Clicking Telegram confirm button updates order, bumps website SSE version, and pushes to Google Sheet
+        with tempfile.TemporaryDirectory() as tmp:
+            st = OrdersStore(db_path=Path(tmp) / "tg_confirm.db")
+            o_soft = st.create_order(
+                {
+                    "symbol": "GOOGL",
+                    "timeframe": "4H",
+                    "direction": "Long / [SFP]",
+                    "status": "Đang mở",
+                    "entry": 268.38,
+                    "sl": 260.20,
+                    "tp1": 276.57,
+                    "tp2": 288.85,
+                    "capital_usd": 1639.0,
+                    "strategy": "SFP",
+                }
+            )
+            o_tp1 = st.create_order(
+                {
+                    "symbol": "NVDA",
+                    "timeframe": "4H",
+                    "direction": "Long / [PULLBACK]",
+                    "status": "Đang mở",
+                    "entry": 120.0,
+                    "sl": 115.0,
+                    "tp1": 125.0,
+                    "tp2": 130.0,
+                    "capital_usd": 2000.0,
+                    "strategy": "PULLBACK",
+                }
+            )
+            o_wait = st.create_order(
+                {
+                    "symbol": "BTC",
+                    "timeframe": "1H",
+                    "direction": "Long / [VCP]",
+                    "status": "Chờ khớp",
+                    "entry": 90000.0,
+                    "sl": 88000.0,
+                    "capital_usd": 1000.0,
+                    "strategy": "VCP",
+                }
+            )
+
+            with patch("src.web.state.CACHE_PATH", Path(tmp) / "nonexistent_cache.json"):
+                svc = MarketStateService(config=load_config(), orders_store=st, enable_background=False)
+            svc.telegram = TelegramNotifier(bot_token="tok", chat_id="12345")
+            svc.bot_poller.notifier = svc.telegram
+            svc.live_prices = {"GOOGL": 266.40, "NVDA": 126.0, "BTC": 90000.0}
+            ver_before = svc.get_snapshot_payload()["version"]
+
+            with patch.dict(
+                "os.environ",
+                {"APPS_SCRIPT_WEBHOOK_URL": "https://script.google.com/macros/s/demo/exec", "APPS_SCRIPT_SECRET": "sec"},
+            ):
+                with patch("src.web.state.AppsScriptWebhookClient.sync_bot_state") as mock_sync:
+                    mock_sync.return_value = {"ok": True, "synced_orders": 3}
+
+                    # Soft SL button click -> closes order, updates website & pushes Sheet
+                    r_soft = svc.bot_poller.handle_callback(f"ord:soft:{o_soft['id']}")
+                    self.assertTrue(r_soft["ok"])
+                    self.assertTrue(r_soft["changed"])
+                    self.assertTrue(r_soft["clear_buttons"])
+                    self.assertIn("Đã đồng bộ ngay lên Google Sheet", r_soft["reply_html"])
+                    mock_sync.assert_called_once()
+
+                    closed_googl = st.get_order(o_soft["id"])
+                    self.assertEqual(closed_googl["status"], "Cắt lỗ")
+                    self.assertAlmostEqual(closed_googl["exit_price"], 266.40, places=2)
+                    self.assertLess(closed_googl["pnl_usd"], 0.0)
+                    self.assertGreater(svc.get_snapshot_payload()["version"], ver_before)
+
+                    # Duplicate click on already-closed order -> rejected safely without re-closing
+                    r_dup = svc.bot_poller.handle_callback(f"ord:soft:{o_soft['id']}")
+                    self.assertFalse(r_dup["ok"])
+                    self.assertTrue(r_dup["clear_buttons"])
+
+                    # TP1 50% button click -> takes 50% profit + moves SL to BE + syncs Sheet
+                    r_tp1 = svc.bot_poller.handle_callback(f"ord:tp1:{o_tp1['id']}")
+                    self.assertTrue(r_tp1["ok"])
+                    nvda_mid = st.get_order(o_tp1["id"])
+                    self.assertEqual(nvda_mid["tp1_hit"], 1)
+                    self.assertAlmostEqual(nvda_mid["sl"], 120.0, places=2)
+                    self.assertAlmostEqual(nvda_mid["realized_partial_pnl"], 50.0, places=2)
+
+                    # Entry confirm & keep buttons
+                    r_keep = svc.bot_poller.handle_callback(f"ord:keep:{o_tp1['id']}")
+                    self.assertTrue(r_keep["ok"])
+                    self.assertFalse(r_keep["changed"])
+                    r_fill = svc.bot_poller.handle_callback(f"ord:fill:{o_wait['id']}")
+                    self.assertTrue(r_fill["ok"])
+                    self.assertEqual(st.get_order(o_wait["id"])["status"], "Đang mở")
+
+            # Verify live alert dispatcher attaches reply_markup when sending Telegram messages
+            with patch.object(svc.telegram, "send_message") as mock_send:
+                svc.live_prices["NVDA"] = 120.8  # near BE SL 120.0 (<1.5%)
+                # Reset tp1_hit check only for NEAR_SL -> test HIT_SL / NEAR_SL on open non-tp1 order
+                o_near = st.create_order(
+                    {
+                        "symbol": "AMD",
+                        "timeframe": "4H",
+                        "direction": "Long / [SFP]",
+                        "status": "Đang mở",
+                        "entry": 100.0,
+                        "sl": 99.0,
+                        "capital_usd": 1000.0,
+                        "strategy": "SFP",
+                    }
+                )
+                svc.live_prices["AMD"] = 99.5
+                svc._evaluate_and_dispatch_alerts()
+                self.assertGreaterEqual(mock_send.call_count, 1)
+                found_kb = [
+                    kw.get("reply_markup")
+                    for _, kw in mock_send.call_args_list
+                    if kw.get("reply_markup")
+                ]
+                self.assertTrue(any(f"ord:close:{o_near['id']}" in str(kb) for kb in found_kb))
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import html
 import json
 import logging
 import os
@@ -36,6 +37,7 @@ from src.telegram.bot import (
     AlertDeduplicator,
     TelegramBotPoller,
     TelegramNotifier,
+    build_order_alert_keyboard,
     format_summary_html,
 )
 from src.utils.http import build_session
@@ -223,6 +225,7 @@ class MarketStateService:
         self.bot_poller = TelegramBotPoller(
             notifier=self.telegram,
             state_provider=self.get_bot_state,
+            action_handler=self.handle_telegram_callback,
         )
         self.last_telegram_alerts: list[dict[str, str]] = []
         self._strategy_alert_ts: dict[str, float] = {}
@@ -478,7 +481,7 @@ class MarketStateService:
         self._evaluate_and_dispatch_alerts()
         return new_prices
 
-    def _notify_execution_event(self, ev: dict[str, Any]) -> None:
+    def _notify_execution_event(self, ev: dict[str, Any], reply_markup: dict[str, Any] | None = None) -> None:
         if not self.telegram.is_configured:
             return
         icon_map = {
@@ -498,7 +501,7 @@ class MarketStateService:
         title = icon_map.get(ev.get("event_type", ""), "🔔 <b>CẬP NHẬT LỆNH TỰ ĐỘNG</b>")
         msg = f"{title}\nMã: <b>{ev.get('symbol')}</b> (#{ev.get('order_id')})\n{ev.get('detail')}"
         try:
-            self.telegram.send_message(msg)
+            self.telegram.send_message(msg, reply_markup=reply_markup)
             with self._lock:
                 self.last_telegram_alerts.insert(
                     0,
@@ -507,6 +510,81 @@ class MarketStateService:
                 self.last_telegram_alerts = self.last_telegram_alerts[:20]
         except Exception as exc:
             logger.warning("Failed sending Telegram execution event: %s", exc)
+
+    def handle_telegram_callback(self, callback_data: str) -> dict[str, Any]:
+        """Execute an interactive Telegram inline button click and sync Web UI + Google Sheet."""
+        parts = str(callback_data or "").strip().split(":")
+        if len(parts) != 3 or parts[0] != "ord":
+            return {
+                "ok": False,
+                "changed": False,
+                "clear_buttons": False,
+                "show_alert": True,
+                "toast": "Yêu cầu nút bấm không hợp lệ.",
+            }
+        action = parts[1].strip().lower()
+        try:
+            order_id = int(parts[2])
+        except ValueError:
+            order_id = 0
+        if order_id <= 0:
+            return {
+                "ok": False,
+                "changed": False,
+                "clear_buttons": False,
+                "show_alert": True,
+                "toast": "Mã lệnh không hợp lệ.",
+            }
+
+        existing = self.orders_store.get_order(order_id)
+        live_p: float | None = None
+        if existing:
+            sym = str(existing["symbol"]).upper()
+            with self._lock:
+                live_p = self.live_prices.get(sym)
+                if live_p is None:
+                    live_p = next((float(s.current_price) for s in self.summaries if s.symbol.upper() == sym), None)
+
+        res = self.orders_store.confirm_order_from_telegram(order_id=order_id, action=action, live_price=live_p)
+        if res.get("changed"):
+            with self._lock:
+                self._version += 1
+            self.mark_sheet_dirty()
+            sheet_configured = AppsScriptWebhookClient.is_configured()
+            sheet_sync_note = "Chưa cấu hình Webhook Google Sheet."
+            if sheet_configured:
+                if self.enable_background:
+                    threading.Thread(
+                        target=self.sync_bot_state_to_sheet,
+                        kwargs={"force_empty": False},
+                        name=f"tg-sync-{order_id}",
+                        daemon=True,
+                    ).start()
+                    sheet_sync_note = "Đang đồng bộ ngay lên Google Sheet (Bot So Lenh & Bot Hieu Suat 5 PP)."
+                else:
+                    sync_out = self.sync_bot_state_to_sheet(force_empty=False)
+                    sheet_sync_note = (
+                        "Đã đồng bộ ngay lên Google Sheet."
+                        if sync_out.get("ok")
+                        else f"Lỗi đồng bộ Sheet: {sync_out.get('error', '')}"
+                    )
+                res["sheet_sync_triggered"] = True
+
+            sym_txt = html.escape(str(res.get("symbol") or ""))
+            status_txt = html.escape(str(res.get("status") or ""))
+            exit_p = res.get("exit_price")
+            pnl = res.get("pnl_usd")
+            price_part = f" @ <code>{exit_p}</code>" if exit_p is not None else ""
+            pnl_part = f" | PnL: <b>${pnl:+.2f}</b>" if pnl is not None else ""
+            res["reply_html"] = (
+                f"✅ <b>ĐÃ XÁC NHẬN QUA TELEGRAM — #{order_id} ({sym_txt})</b>\n"
+                f"Trạng thái mới: <b>{status_txt}</b>{price_part}{pnl_part}\n"
+                f"🌐 Website đã cập nhật Realtime · 📊 {html.escape(sheet_sync_note)}"
+            )
+        elif res.get("ok") and action == "keep":
+            sym_txt = html.escape(str(res.get("symbol") or ""))
+            res["reply_html"] = f"👌 Đã chọn giữ nguyên lệnh <b>#{order_id} ({sym_txt})</b>."
+        return res
 
     def get_sheet_sync_status(self) -> dict[str, Any]:
         return {
@@ -871,7 +949,7 @@ class MarketStateService:
         decisions = self.dedup.evaluate(active)
         for d in decisions:
             try:
-                self.telegram.send_message(d.message)
+                self.telegram.send_message(d.message, reply_markup=d.reply_markup)
                 with self._lock:
                     self.last_telegram_alerts.insert(
                         0,
@@ -887,13 +965,15 @@ class MarketStateService:
             key = f"SOFT_SL:{w['order_id']}:{w['level']}"
             if now_ts - self._strategy_alert_ts.get(key, 0.0) >= 1800.0:
                 self._strategy_alert_ts[key] = now_ts
+                oid = int(w.get("order_id") or 0)
                 self._notify_execution_event(
                     {
                         "event_type": "SOFT_SL_WARNING",
                         "symbol": w["symbol"],
-                        "order_id": w["order_id"],
+                        "order_id": oid,
                         "detail": f"{w['reason']}\n👉 {w['action']}",
-                    }
+                    },
+                    reply_markup=build_order_alert_keyboard(oid, "SOFT_SL_WARNING"),
                 )
         dca = insight.get("btc_dca") or {}
         if dca.get("active"):
