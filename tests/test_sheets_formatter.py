@@ -148,7 +148,7 @@ class TestSheetsFormatter(unittest.TestCase):
         ]
         st_rows = build_short_timeframe_rows(cfg, short_rows_input, {}, "2026-12-06 16:00")
         self.assertEqual(st_rows[0][17], "Cập nhật: 2026-12-06 16:00 GMT+7")
-        self.assertEqual(len(st_rows[4]), 33)
+        self.assertEqual(len(st_rows[4]), 35)
         self.assertEqual(st_rows[5][0], cfg.assets[0].symbol)
 
         summaries = [

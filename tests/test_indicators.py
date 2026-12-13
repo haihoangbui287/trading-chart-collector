@@ -10,6 +10,8 @@ from src.indicators.technical import (
     analyze_series,
     compute_atr_and_adx,
     compute_rsi,
+    compute_sr_with_breaks,
+    compute_trama,
     detect_candle_pattern,
 )
 from src.models import OHLCVSeries
@@ -90,6 +92,54 @@ class TestTechnicalIndicators(unittest.TestCase):
         self.assertIsNotNone(snap.ema200)
         self.assertIsNotNone(snap.pivot)
         self.assertIsNotNone(snap.last_closed_close)
+        self.assertIsNotNone(snap.trama)
+        self.assertIn("TRAMA", snap.trama_state)
+
+    def test_trama_tracks_trend_and_flattens_on_sideways(self) -> None:
+        df_trend = _make_trend_df(160, start_price=100.0, step=0.5)
+        ama_t, tc_t = compute_trama(df_trend["high"], df_trend["low"], df_trend["close"], length=99)
+        self.assertGreater(float(tc_t.iloc[-1]), 0.5)
+        self.assertGreater(float(ama_t.iloc[-1]), 140.0)
+
+        # Flat sideways range (identical high/low/close after initial bars) -> tc drops to 0
+        df_flat = _make_trend_df(160, start_price=100.0, step=0.0)
+        df_flat["high"] = 101.0
+        df_flat["low"] = 99.0
+        df_flat["close"] = 100.0
+        ama_f, tc_f = compute_trama(df_flat["high"], df_flat["low"], df_flat["close"], length=50)
+        self.assertAlmostEqual(float(tc_f.iloc[-1]), 0.0, places=6)
+        self.assertAlmostEqual(float(ama_f.iloc[-1]), 100.0, places=4)
+
+    def test_sr_with_breaks_detects_volume_confirmed_breakout_and_fakeout(self) -> None:
+        df = _make_trend_df(60, start_price=100.0, step=0.0)
+        df["high"] = 101.0
+        df["low"] = 99.0
+        df["close"] = 100.0
+        df["volume"] = 1000.0
+        # Confirmed pivot high at index 20 (15 left + 15 right -> confirmed by index 35)
+        df.loc[20, "high"] = 110.0
+        df.loc[20, "close"] = 108.0
+        # Confirmed pivot low at index 25
+        df.loc[25, "low"] = 90.0
+        df.loc[25, "close"] = 92.0
+
+        # Case 1: Breakout above 110 with strong volume surge
+        df_brk = df.copy()
+        df_brk.loc[59, "close"] = 112.0
+        df_brk.loc[59, "high"] = 113.0
+        df_brk.loc[59, "volume"] = 5000.0
+        res, sup, vol_osc, sig = compute_sr_with_breaks(df_brk, left_bars=15, right_bars=15, vol_thresh=20.0)
+        self.assertAlmostEqual(res, 110.0, places=2)
+        self.assertAlmostEqual(sup, 90.0, places=2)
+        self.assertGreater(vol_osc, 20.0)
+        self.assertEqual(sig, "Break Resistance (Vol Xác nhận)")
+
+        # Case 2: Wick sweeps above 110 and closes back inside -> Fakeout
+        df_fake = df.copy()
+        df_fake.loc[59, "high"] = 112.0
+        df_fake.loc[59, "close"] = 109.0
+        _, _, _, sig_fake = compute_sr_with_breaks(df_fake, left_bars=15, right_bars=15, vol_thresh=20.0)
+        self.assertEqual(sig_fake, "Fakeout Kháng cự (Rút râu)")
 
 
 if __name__ == "__main__":

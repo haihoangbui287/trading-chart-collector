@@ -370,6 +370,8 @@ def build_short_timeframe_rows(
             "TP2 (2.5R)",
             "Tín hiệu Khung ngắn",
             "Nguồn",
+            "TRAMA (1H)",
+            "LuxAlgo S/R & TRAMA",
         ],
     ]
 
@@ -411,6 +413,8 @@ def build_short_timeframe_rows(
                 _fmt_price(s.short_tp2, dec),
                 s.short_signal,
                 s.source_summary,
+                _fmt_price(s.trama_1h, dec),
+                s.sr_break_15m_1h,
             ]
         )
     return rows
@@ -477,6 +481,12 @@ def build_indicators_rows(
         "Nến đã đóng gần nhất",
         "Close đã đóng",
         "RSI14 đã đóng",
+        "TRAMA(99)",
+        "TRAMA Trạng thái",
+        "S/R Kháng cự (LuxAlgo)",
+        "S/R Hỗ trợ (LuxAlgo)",
+        "Vol Osc % (5/10)",
+        "S/R Breaks (LuxAlgo)",
         "Nguồn dữ liệu",
         "Cập nhật lúc (GMT+7)",
     ]
@@ -545,6 +555,12 @@ def build_indicators_rows(
                     snap.last_closed_time_local,
                     _fmt_price(snap.last_closed_close, dec),
                     _r(snap.last_closed_rsi14, 2),
+                    _fmt_price(snap.trama, dec),
+                    snap.trama_state,
+                    _fmt_price(snap.sr_resistance, dec),
+                    _fmt_price(snap.sr_support, dec),
+                    _r(snap.vol_osc_pct, 2),
+                    snap.sr_break_signal,
                     snap.source,
                     updated_at_local,
                 ]

@@ -145,8 +145,8 @@ class GoogleSheetsClient:
                         }
                     }
                 )
-            elif existing_meta[title]["columnCount"] < 60 and key in {"indicators", "short_tf"}:
-                needed_cols = 60 if key == "indicators" else 36
+            elif key in {"indicators", "short_tf"}:
+                needed_cols = 68 if key == "indicators" else 38
                 if existing_meta[title]["columnCount"] < needed_cols:
                     requests_add.append(
                         {
@@ -178,7 +178,7 @@ class GoogleSheetsClient:
         if target_keys:
             fmt_requests: list[dict[str, Any]] = []
             header_rows = {"summary": 4, "short_tf": 4, "indicators": 0, "candles": 0, "macro": 3}
-            col_counts = {"summary": 26, "short_tf": 33, "indicators": 56, "candles": 17, "macro": 12}
+            col_counts = {"summary": 26, "short_tf": 35, "indicators": 62, "candles": 17, "macro": 12}
             for key in target_keys:
                 sid = existing.get(config.tabs[key])
                 if sid is not None:

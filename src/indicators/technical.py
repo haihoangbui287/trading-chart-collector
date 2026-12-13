@@ -116,6 +116,161 @@ def compute_atr_and_adx(
     return atr, adx, plus_di, minus_di
 
 
+def compute_trama(
+    high: pd.Series,
+    low: pd.Series,
+    close: pd.Series,
+    length: int = 99,
+) -> tuple[pd.Series, pd.Series]:
+    """Compute LuxAlgo Trend Regularity Adaptive Moving Average (TRAMA) and tc factor."""
+    n = len(close)
+    if n == 0:
+        empty = pd.Series(dtype=float, index=close.index)
+        return empty, empty
+
+    eff_len = max(2, min(length, n))
+    min_reg = max(2, min(eff_len, 20))
+
+    hh = (high.rolling(eff_len, min_periods=2).max().diff() > 0).astype(float)
+    ll = (low.rolling(eff_len, min_periods=2).min().diff() < 0).astype(float)
+    event = ((hh > 0) | (ll > 0)).astype(float)
+
+    reg = event.rolling(eff_len, min_periods=min_reg).mean()
+    tc = (reg**2).fillna(0.0)
+
+    src_arr = close.to_numpy(dtype=float)
+    tc_arr = tc.to_numpy(dtype=float)
+    ama = np.full(n, np.nan, dtype=float)
+    for i in range(n):
+        if np.isnan(src_arr[i]):
+            ama[i] = ama[i - 1] if i > 0 else np.nan
+        elif i == 0 or np.isnan(ama[i - 1]):
+            ama[i] = src_arr[i]
+        else:
+            ama[i] = ama[i - 1] + tc_arr[i] * (src_arr[i] - ama[i - 1])
+
+    return pd.Series(ama, index=close.index, dtype=float), tc
+
+
+def compute_volume_oscillator(
+    volume: pd.Series,
+    short_len: int = 5,
+    long_len: int = 10,
+) -> pd.Series:
+    """Compute LuxAlgo Volume Oscillator (%) = 100 * (EMA_short - EMA_long) / EMA_long."""
+    if volume.empty or float(volume.fillna(0.0).max()) <= 0.0:
+        return pd.Series(np.nan, index=volume.index, dtype=float)
+    ema_short = volume.ewm(span=short_len, adjust=False, min_periods=short_len).mean()
+    ema_long = volume.ewm(span=long_len, adjust=False, min_periods=long_len).mean()
+    denom = ema_long.replace(0.0, np.nan)
+    return 100.0 * (ema_short - ema_long) / denom
+
+
+def _classify_trama_state(
+    close: float,
+    trama_series: pd.Series,
+    tc_series: pd.Series,
+) -> str:
+    """Classify price position and TRAMA slope/flatness."""
+    trama_val = _safe_float(trama_series.iloc[-1]) if not trama_series.empty else None
+    if trama_val is None or trama_val <= 0:
+        return "N/A"
+    valid = trama_series.dropna()
+    slope_pct = 0.0
+    if len(valid) >= 4 and float(valid.iloc[-4]) > 0:
+        slope_pct = ((float(valid.iloc[-1]) - float(valid.iloc[-4])) / float(valid.iloc[-4])) * 100.0
+    tc_val = _safe_float(tc_series.iloc[-1]) or 0.0
+    if tc_val < 0.01 and abs(slope_pct) < 0.08:
+        return "TRAMA Đi ngang (Sideway)"
+    if close > trama_val:
+        return "Trên TRAMA (Tăng)" if slope_pct >= 0 else "Trên TRAMA (Hồi)"
+    return "Dưới TRAMA (Giảm)" if slope_pct <= 0 else "Dưới TRAMA (Chỉnh)"
+
+
+def compute_sr_with_breaks(
+    df: pd.DataFrame,
+    left_bars: int = 15,
+    right_bars: int = 15,
+    vol_thresh: float = 20.0,
+) -> tuple[float | None, float | None, float | None, str]:
+    """Compute LuxAlgo Support & Resistance Levels with Volume-filtered Breaks."""
+    n = len(df)
+    if n < 10:
+        return None, None, None, "Thiếu dữ liệu S/R"
+
+    eff_left = left_bars
+    eff_right = right_bars
+    if n < left_bars + right_bars + 10:
+        eff_left = max(3, (n - 5) // 4)
+        eff_right = eff_left
+
+    highs = df["high"].to_numpy(dtype=float)
+    lows = df["low"].to_numpy(dtype=float)
+    closes = df["close"].to_numpy(dtype=float)
+    vol_osc_series = df["vol_osc_pct"] if "vol_osc_pct" in df.columns else compute_volume_oscillator(df["volume"])
+    vol_osc = _safe_float(vol_osc_series.iloc[-1]) if not vol_osc_series.empty else None
+
+    res_arr = np.full(n, np.nan, dtype=float)
+    sup_arr = np.full(n, np.nan, dtype=float)
+    cur_res = np.nan
+    cur_sup = np.nan
+
+    for confirm_idx in range(eff_left + eff_right, n):
+        p = confirm_idx - eff_right
+        left_h = highs[p - eff_left : p]
+        right_h = highs[p + 1 : confirm_idx + 1]
+        left_l = lows[p - eff_left : p]
+        right_l = lows[p + 1 : confirm_idx + 1]
+        if (
+            not np.isnan(highs[p])
+            and highs[p] > float(np.nanmax(left_h))
+            and highs[p] >= float(np.nanmax(right_h))
+        ):
+            cur_res = highs[p]
+        if (
+            not np.isnan(lows[p])
+            and lows[p] < float(np.nanmin(left_l))
+            and lows[p] <= float(np.nanmin(right_l))
+        ):
+            cur_sup = lows[p]
+        res_arr[confirm_idx] = cur_res
+        sup_arr[confirm_idx] = cur_sup
+
+    latest_res = _safe_float(res_arr[-1])
+    latest_sup = _safe_float(sup_arr[-1])
+    curr_close = float(closes[-1])
+    curr_high = float(highs[-1])
+    curr_low = float(lows[-1])
+    prev_close = float(closes[-2]) if n >= 2 else curr_close
+    prev_res = _safe_float(res_arr[-2]) if n >= 2 else latest_res
+    prev_sup = _safe_float(sup_arr[-2]) if n >= 2 else latest_sup
+
+    vol_ok = vol_osc is not None and vol_osc > vol_thresh
+    signal = "Trong biên S/R"
+
+    if latest_res is not None:
+        just_broke_up = curr_close > latest_res and (prev_res is None or prev_close <= prev_res)
+        wick_fakeout_up = curr_high > latest_res and curr_close <= latest_res
+        if just_broke_up:
+            signal = "Break Resistance (Vol Xác nhận)" if vol_ok else "Break Resistance (Vol yếu)"
+        elif wick_fakeout_up:
+            signal = "Fakeout Kháng cự (Rút râu)"
+        elif curr_close > latest_res:
+            signal = "Trên Kháng cự S/R"
+
+    if signal == "Trong biên S/R" and latest_sup is not None:
+        just_broke_dn = curr_close < latest_sup and (prev_sup is None or prev_close >= prev_sup)
+        wick_fakeout_dn = curr_low < latest_sup and curr_close >= latest_sup
+        if just_broke_dn:
+            signal = "Break Support (Vol Xác nhận)" if vol_ok else "Break Support (Vol yếu)"
+        elif wick_fakeout_dn:
+            signal = "Fakeout Hỗ trợ (Rút chân)"
+        elif curr_close < latest_sup:
+            signal = "Dưới Hỗ trợ S/R"
+
+    return latest_res, latest_sup, vol_osc, signal
+
+
 def detect_candle_pattern(curr: pd.Series, prev: pd.Series | None) -> str:
     """Identify concise single/two-bar candlestick pattern."""
     o = float(curr["open"])
@@ -279,6 +434,10 @@ def enrich_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     vol_sma20 = volume.rolling(20, min_periods=5).mean()
     work["vol_ratio"] = np.where((volume > 0) & (vol_sma20 > 0), volume / vol_sma20, np.nan)
 
+    trama_series, _ = compute_trama(high, low, close, length=99)
+    work["trama"] = trama_series
+    work["vol_osc_pct"] = compute_volume_oscillator(volume, short_len=5, long_len=10)
+
     patterns: list[str] = []
     for i in range(len(work)):
         prev_row = work.iloc[i - 1] if i > 0 else None
@@ -303,6 +462,8 @@ def compute_timeframe_score(
     structure: str,
     vol_ratio: float | None,
     candle_bullish: bool,
+    trama_state: str = "",
+    sr_break_signal: str = "",
 ) -> float:
     """Compute a deterministic [-10, +10] score for one timeframe."""
     score = 0.0
@@ -361,6 +522,32 @@ def compute_timeframe_score(
 
     if vol_ratio is not None and vol_ratio >= 1.3:
         score += 0.4 if candle_bullish else -0.4
+
+    # 5. LuxAlgo TRAMA & S/R with Breaks confirmation / fakeout filter
+    if trama_state == "Trên TRAMA (Tăng)":
+        score += 0.7
+    elif trama_state == "Trên TRAMA (Hồi)":
+        score += 0.3
+    elif trama_state == "Dưới TRAMA (Giảm)":
+        score -= 0.7
+    elif trama_state == "Dưới TRAMA (Chỉnh)":
+        score -= 0.3
+
+    if sr_break_signal == "Break Resistance (Vol Xác nhận)":
+        score += 1.0
+    elif sr_break_signal == "Break Resistance (Vol yếu)":
+        score += 0.3
+    elif sr_break_signal == "Fakeout Kháng cự (Rút râu)":
+        score -= 0.9
+    elif sr_break_signal == "Break Support (Vol Xác nhận)":
+        score -= 1.0
+    elif sr_break_signal == "Break Support (Vol yếu)":
+        score -= 0.3
+    elif sr_break_signal == "Fakeout Hỗ trợ (Rút chân)":
+        score += 0.9
+
+    if trama_state == "TRAMA Đi ngang (Sideway)":
+        score *= 0.75
 
     return round(max(-10.0, min(10.0, score)), 1)
 
@@ -423,6 +610,11 @@ def analyze_series(
     minus_di = _safe_float(last["minus_di"])
     bb_pct_b = _safe_float(last["bb_pct_b"])
 
+    trama_series, tc_series = compute_trama(work["high"], work["low"], work["close"], length=99)
+    trama_val = _safe_float(trama_series.iloc[-1]) if not trama_series.empty else None
+    trama_state = _classify_trama_state(close, trama_series, tc_series)
+    sr_res, sr_sup, vol_osc_pct, sr_break_sig = compute_sr_with_breaks(work)
+
     tf_score = compute_timeframe_score(
         close=close,
         ema20=ema20,
@@ -439,6 +631,8 @@ def analyze_series(
         structure=structure,
         vol_ratio=vol_ratio,
         candle_bullish=(close >= open_p),
+        trama_state=trama_state,
+        sr_break_signal=sr_break_sig,
     )
 
     candle_time_local = pd.Timestamp(last["open_time"]).tz_convert(tz_name).strftime("%Y-%m-%d %H:%M")
@@ -454,6 +648,8 @@ def analyze_series(
         last_closed_time_local = pd.Timestamp(lc["open_time"]).tz_convert(tz_name).strftime("%Y-%m-%d %H:%M")
 
     sig_parts = [structure, f"MACD: {macd_state}"]
+    if sr_break_sig not in {"Trong biên S/R", "Thiếu dữ liệu S/R"}:
+        sig_parts.append(sr_break_sig)
     if vol_ratio is not None and vol_ratio >= 1.5:
         sig_parts.append(f"Vol đột biến {vol_ratio:.1f}x")
     if rsi14 is not None and (rsi14 <= 30 or rsi14 >= 70):
@@ -522,5 +718,11 @@ def analyze_series(
         last_closed_close=last_closed_close,
         last_closed_rsi14=last_closed_rsi14,
         last_closed_time_local=last_closed_time_local,
+        trama=trama_val,
+        trama_state=trama_state,
+        sr_resistance=sr_res,
+        sr_support=sr_sup,
+        vol_osc_pct=vol_osc_pct,
+        sr_break_signal=sr_break_sig,
         history_df=work,
     )

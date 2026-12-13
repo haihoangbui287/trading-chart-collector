@@ -36,6 +36,8 @@ def _build_1h_trigger(snap_1h: TimeframeSnapshot | None, snap_4h: TimeframeSnaps
         notes.append(snap_1h.structure)
     if snap_1h.candle_pattern not in {"Bull Candle", "Bear Candle", "Flat"}:
         notes.append(snap_1h.candle_pattern)
+    if snap_1h.sr_break_signal and ("Break" in snap_1h.sr_break_signal or "Fakeout" in snap_1h.sr_break_signal):
+        notes.append(f"LuxAlgo: {snap_1h.sr_break_signal}")
 
     if snap_4h is not None and snap_4h.ema20 is not None:
         if snap_1h.close > snap_4h.ema20 and snap_4h.tf_score < 0:
@@ -141,6 +143,10 @@ def summarize_asset(
         alerts.append(f"Volume 1H bùng nổ ({snap_1h.vol_ratio:.1f}x)")
     if snap_4h and snap_4h.adx14 is not None and snap_4h.adx14 >= 28:
         alerts.append(f"Xu hướng 4H mạnh (ADX {snap_4h.adx14:.1f})")
+    if snap_4h and snap_4h.trama_state == "TRAMA Đi ngang (Sideway)":
+        alerts.append("TRAMA 4H Đi ngang (Nhiễu)")
+    if snap_4h and snap_4h.sr_break_signal and ("Break" in snap_4h.sr_break_signal or "Fakeout" in snap_4h.sr_break_signal):
+        alerts.append(f"4H {snap_4h.sr_break_signal}")
 
     sources = sorted({s.source for s in snapshots.values()})
     return AssetSummary(
@@ -244,6 +250,17 @@ def summarize_short_timeframe(
         elif (weighted >= 1.5 and snap_4h.tf_score >= 1.5) or (weighted <= -1.5 and snap_4h.tf_score <= -1.5):
             signals.append("Đồng pha 15p-1H-4H")
 
+    lux_parts: list[str] = []
+    if snap_15m and snap_15m.sr_break_signal and ("Break" in snap_15m.sr_break_signal or "Fakeout" in snap_15m.sr_break_signal):
+        lux_parts.append(f"15M {snap_15m.sr_break_signal}")
+        signals.append(f"15M {snap_15m.sr_break_signal}")
+    if snap_1h and snap_1h.sr_break_signal and ("Break" in snap_1h.sr_break_signal or "Fakeout" in snap_1h.sr_break_signal):
+        lux_parts.append(f"1H {snap_1h.sr_break_signal}")
+        signals.append(f"1H {snap_1h.sr_break_signal}")
+    if snap_1h and snap_1h.trama_state:
+        lux_parts.append(f"1H {snap_1h.trama_state}")
+    sr_break_summary = " | ".join(lux_parts) if lux_parts else "Trong biên S/R"
+
     sources = sorted({snapshots[tf].source for tf in ("15M", "30M", "1H") if tf in snapshots})
     return ShortTimeframeSummary(
         symbol=asset.symbol,
@@ -281,4 +298,6 @@ def summarize_short_timeframe(
         short_tp2=short_tp2,
         short_signal=" | ".join(signals) if signals else (snap_15m.structure if snap_15m else "Ổn định"),
         source_summary=", ".join(sources),
+        trama_1h=snap_1h.trama if snap_1h else None,
+        sr_break_15m_1h=sr_break_summary,
     )

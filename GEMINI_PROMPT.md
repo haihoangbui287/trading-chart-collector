@@ -10,7 +10,7 @@ Sau khi GitHub Actions cập nhật dữ liệu đồ thị lên Google Sheet, b
 Hãy đọc dữ liệu mới nhất từ Google Sheet "Theo dõi hiệu suất giao dịch Crypto & NVDA" tại 5 tab dữ liệu tự động:
 1. Tab `Tom tat Gemini`: Xem ma trận điểm hội tụ (1M/1W/1D/4H), tín hiệu 1H Trigger, hỗ trợ/kháng cự gần, gợi ý quy mô vốn ($100 risk), trạng thái các lệnh đang mở / chờ khớp và Section 3 Tổng hợp Kết quả Giao dịch.
 2. Tab `Khung ngan 15p-30p-1H`: Xem bảng riêng cho giao dịch khung ngắn (15M 30% + 30M 30% + 1H 40%), RSI/EMA20/MACD từng khung ngắn, ATR 15M/1H, S1/R1 (1H), Swing High/Low 15M và sizing theo rủi ro $50/lệnh.
-3. Tab `Du lieu Do thi`: Xem chi tiết EMA(7, 20, 50, 200), RSI(14), StochRSI, MACD, Bollinger Bands, ATR(14), ADX(14), Pivot/R1/S1/R2/S2 cho đủ các khung `15M`, `30M`, `1H`, `4H`, `1D`, `1W`, `1M`.
+3. Tab `Du lieu Do thi`: Xem chi tiết EMA(7, 20, 50, 200), RSI(14), StochRSI, MACD, Bollinger Bands, ATR(14), ADX(14), Pivot/R1/S1/R2/S2, `TRAMA(99)` (lọc sideway/xu hướng) và `S/R Breaks (LuxAlgo)` (cản Pivot + Volume Oscillator lọc fakeout) cho đủ các khung `15M`, `30M`, `1H`, `4H`, `1D`, `1W`, `1M`.
 4. Tab `Nen Lich su`: Xem chuỗi nến OHLCV 24 nến `15M`, 20 nến `30M`, 24 nến `1H`, 18 nến `4H` và 15 nến `1D` gần nhất để đánh giá cấu trúc đỉnh/đáy, breakout/retest hoặc rút râu giả (fakeout).
 5. Tab `Vi mo & Derivatives`: Xem DXY, US10Y, NASDAQ, VNINDEX (kèm khung 15M/1H/1D), Funding Rate, Open Interest, Long/Short Ratio và Fear & Greed Index.
 
