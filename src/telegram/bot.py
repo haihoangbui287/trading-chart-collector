@@ -287,22 +287,32 @@ def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) 
         lines.append("\n🛡️ <b>Bộ lọc kích hoạt:</b> " + ", ".join(f"{g['symbol']}" for g in guards[:6]))
     five = bot_insight.get("five_strategy_signals") or []
     if five:
-        lines.append("\n⚡ <b>Tín hiệu 5 phương thức đang khớp điều kiện:</b>")
-        for s in five[:5]:
+        lines.append("\n⚡ <b>Tín hiệu 7 phương thức tối ưu đang khớp điều kiện:</b>")
+        for s in five[:6]:
             tf_txt = s.get("timeframe_note") or s.get("timeframe", "4H")
+            rk_txt = f" | Risk ${s['risk_usd']:.0f}" if s.get("risk_usd") else ""
             lines.append(
-                f"• <b>[{_esc(s['strategy'])}] {_esc(s['symbol'])}</b> ({_esc(s['direction'])} · {_esc(tf_txt)}) @ <code>{s['entry']}</code> | SL {s['sl']} | TP1(1R) {s['tp1']}"
+                f"• <b>[{_esc(s['strategy'])}] {_esc(s['symbol'])}</b> ({_esc(s['direction'])} · {_esc(tf_txt)}{rk_txt}) @ <code>{s['entry']}</code> | SL {s['sl']} | TP1 {s['tp1']}"
             )
+    alloc = bot_insight.get("portfolio_allocation") or {}
+    if alloc.get("tiers"):
+        lines.append(
+            f"\n💰 <b>Phân bổ vốn ${alloc.get('total_capital_usd', 10000):,.0f}</b> "
+            f"(Heat tối đa ${alloc.get('max_open_heat_usd', 800):,.0f} | Dự phòng ${alloc.get('reserve_usd', 1500):,.0f}):"
+        )
+        for t in alloc["tiers"]:
+            rk = f"Risk ${t['risk_per_trade_usd']:.0f}" if t.get("risk_per_trade_usd", 0) > 0 else "Spot/Đệm"
+            lines.append(f"• {t['pct']:.0f}% (<b>${t['budget_usd']:,.0f}</b>) {t['strategy']}: {rk}")
     return "\n".join(lines)
 
 
 def format_strategy_leaderboard_html(perf: dict[str, Any], updated_at_local: str) -> str:
-    """Format win-rate leaderboard across the 5 trading methods and timeframe breakdown for Telegram `/hieusuat`."""
+    """Format win-rate leaderboard across the 7 trading methods and timeframe breakdown for Telegram `/hieusuat`."""
     rows = perf.get("by_strategy") or []
     tf_rows = perf.get("by_timeframe") or []
     best = perf.get("best_strategy") or ""
     lines = [
-        f"🏆 <b>THỐNG KÊ HIỆU SUẤT 5 PHƯƠNG THỨC ({_esc(updated_at_local)} GMT+7)</b>",
+        f"🏆 <b>THỐNG KÊ HIỆU SUẤT {len(rows) or 7} PHƯƠNG THỨC ({_esc(updated_at_local)} GMT+7)</b>",
         f"Tổng: {perf.get('closed_orders', 0)} đóng ({perf.get('wins', 0)}W-{perf.get('losses', 0)}L) | "
         f"Win Rate: <b>{perf.get('win_rate_pct', 0):.1f}%</b> | PnL: <b>${perf.get('net_pnl_usd', 0):+,.2f}</b>",
         "",

@@ -27,7 +27,16 @@ DEFAULT_DB_PATH = ROOT_DIR / "data" / "orders.db"
 
 VALID_STATUSES = {"Đang mở", "Chờ khớp", "Chốt lời", "Cắt lỗ", "Đóng tay", "Đã hủy"}
 
-CORE_FIVE_STRATEGIES: tuple[str, ...] = ("SFP", "PULLBACK", "VCP", "MEAN_REV", "ORDERFLOW")
+CORE_STRATEGIES: tuple[str, ...] = (
+    "SFP",
+    "PULLBACK",
+    "VCP",
+    "MEAN_REV",
+    "ORDERFLOW",
+    "TREND_EMA_1D",
+    "DONCHIAN_1D",
+)
+CORE_FIVE_STRATEGIES: tuple[str, ...] = CORE_STRATEGIES
 
 STRATEGY_LABELS: dict[str, str] = {
     "SFP": "1. Quét thanh khoản (SFP)",
@@ -35,9 +44,11 @@ STRATEGY_LABELS: dict[str, str] = {
     "VCP": "3. Nén biến động (VCP/Squeeze)",
     "MEAN_REV": "4. Mean Reversion + Phân kỳ",
     "ORDERFLOW": "5. Phái sinh quá tải (Orderflow)",
+    "TREND_EMA_1D": "6. Trend EMA20/50 1D (Chủ lực)",
+    "DONCHIAN_1D": "7. Turtle Donchian 20D/10D (1D)",
     "MULTI_TF_4H": "Lệnh cũ (Khung 4H)",
     "SHORT_15M_1H": "Lệnh cũ (Khung ngắn 15p-1H)",
-    "MANUAL": "Thủ công (Ngoài 5 PP)",
+    "MANUAL": "Thủ công (Ngoài 7 PP)",
 }
 
 CORE_TIMEFRAME_GROUPS: tuple[str, ...] = ("SHORT", "4H", "1D", "1W", "1M")
@@ -72,7 +83,7 @@ def normalize_strategy_code(raw: str | None, direction: str = "", note: str = ""
     if code in STRATEGY_LABELS:
         return code
     blob = f"{direction} {note}".upper()
-    for k in CORE_FIVE_STRATEGIES:
+    for k in CORE_STRATEGIES:
         if f"[{k}]" in blob or f" {k} " in blob:
             return k
     if "15P-1H" in blob or "KHUNG NGẮN" in blob:

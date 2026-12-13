@@ -509,8 +509,11 @@ function strategyBadgeHtml(code) {
     VCP: ["VCP · Nén nổ", "strat-vcp"],
     MEAN_REV: ["MeanRev · Phân kỳ", "strat-mean_rev"],
     ORDERFLOW: ["Orderflow · Phái sinh", "strat-orderflow"],
-    MULTI_TF_4H: ["Lệnh cũ (Chưa gắn 5PP)", "strat-manual"],
-    SHORT_15M_1H: ["Lệnh cũ (Chưa gắn 5PP)", "strat-manual"],
+    TREND_EMA_1D: ["Trend EMA20/50 1D", "strat-trend_ema_1d"],
+    DONCHIAN_1D: ["Donchian 20D/10D", "strat-donchian_1d"],
+    RESERVE: ["Dự phòng / Spot DCA", "strat-manual"],
+    MULTI_TF_4H: ["Lệnh cũ (Chưa gắn PP)", "strat-manual"],
+    SHORT_15M_1H: ["Lệnh cũ (Chưa gắn PP)", "strat-manual"],
     MANUAL: ["Thủ công", "strat-manual"],
   };
   const key = String(code || "MANUAL").toUpperCase();
@@ -708,8 +711,8 @@ function renderOrdersAndHeat() {
       : "";
     const five = bi.five_strategy_signals || [];
     const fiveHtml = five.length
-      ? `<div class="brain-row"><strong>Tín hiệu 5 phương thức (${five.length}):</strong><div>${five.slice(0, 4).map((s) => `${strategyBadgeHtml(s.strategy)} <span class="mono">${escapeHtml(s.symbol)} ${escapeHtml(s.direction)} <span class="muted">[${escapeHtml(s.timeframe_note || formatTimeframeNoteClient(s.timeframe))}]</span></span>`).join(" ")}</div></div>`
-      : `<div class="brain-row muted">5 phương thức: Đang quét khung ngắn, 4H, Ngày, Tuần, Tháng...</div>`;
+      ? `<div class="brain-row"><strong>Tín hiệu 7 phương thức tối ưu (${five.length}):</strong><div>${five.slice(0, 5).map((s) => `${strategyBadgeHtml(s.strategy)} <span class="mono">${escapeHtml(s.symbol)} ${escapeHtml(s.direction)} <span class="muted">[${escapeHtml(s.timeframe_note || formatTimeframeNoteClient(s.timeframe))} · Risk $${fmtNum(s.risk_usd || 100, 0)}]</span></span>`).join(" ")}</div></div>`
+      : `<div class="brain-row muted">7 phương thức ($10k): Đang quét 1D/4H/1H tìm setup đạt chuẩn...</div>`;
 
     brainEl.innerHTML = `
       <div class="brain-badges">
@@ -869,6 +872,30 @@ function renderJournalTab(evaluatedActive) {
           })
           .join("")
       : `<tr><td colspan="8" class="empty-cell">Chưa có thống kê theo khung thời gian.</td></tr>`;
+  }
+
+  // Render $10,000 Optimal Portfolio Allocation Plan
+  const alloc = snap.bot_insight && snap.bot_insight.portfolio_allocation;
+  const allocBody = $("alloc-10k-tbody");
+  if (allocBody && alloc && Array.isArray(alloc.tiers)) {
+    const badgeEl = $("alloc-summary-badge");
+    if (badgeEl) {
+      badgeEl.textContent = `Tổng $${fmtNum(alloc.total_capital_usd || 10000, 0)} · Heat tối đa $${fmtNum(alloc.max_open_heat_usd || 800, 0)} (8%) · Dự phòng $${fmtNum(alloc.reserve_usd || 1500, 0)} (${fmtNum(alloc.reserve_pct || 15, 0)}%)`;
+    }
+    allocBody.innerHTML = alloc.tiers
+      .map((t) => `
+        <tr>
+          <td><strong>${escapeHtml(t.tier)}</strong></td>
+          <td>${strategyBadgeHtml(t.strategy)} <span style="margin-left:6px">${escapeHtml(t.label)}</span></td>
+          <td class="mono">${escapeHtml(t.timeframe)}</td>
+          <td class="num mono">${fmtNum(t.pct, 0)}%</td>
+          <td class="num mono"><strong>$${fmtNum(t.budget_usd, 0)}</strong></td>
+          <td class="num mono">${t.risk_per_trade_usd > 0 ? "$" + fmtNum(t.risk_per_trade_usd, 0) : "--"}</td>
+          <td class="num mono">${t.max_positions > 0 ? t.max_positions : "--"}</td>
+          <td class="muted">${escapeHtml(t.backtest_note)}</td>
+        </tr>
+      `)
+      .join("");
   }
 
   const syncBadge = $("sheet-sync-badge");

@@ -1392,6 +1392,18 @@ body {
   border-color: rgba(244, 63, 94, 0.4);
 }
 
+.strat-trend_ema_1d {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.48);
+}
+
+.strat-donchian_1d {
+  background: rgba(14, 165, 233, 0.18);
+  color: #38bdf8;
+  border-color: rgba(14, 165, 233, 0.48);
+}
+
 .strat-multi_tf_4h {
   background: rgba(100, 116, 139, 0.22);
   color: #cbd5e1;

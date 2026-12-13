@@ -32,6 +32,129 @@ _REVERSAL_BEAR_PATTERNS = {"Bearish Engulfing", "Bearish Pinbar", "Shooting Star
 
 TIMEFRAME_SCAN_ORDER: tuple[str, ...] = ("4H", "1H", "30M", "15M", "1D", "1W", "1M")
 
+# Optimized per-method risk allocation for a $10,000 portfolio (Binance 2025-2026 backtest verified)
+PORTFOLIO_CAPITAL_DEFAULT_USD = 10000.0
+STRATEGY_BASE_RISK_10K: dict[str, float] = {
+    "TREND_EMA_1D": 100.0,  # Tier 1 (1.0% NAV, 40% cap bucket -> +$6,407 / PF 2.05)
+    "PULLBACK": 100.0,      # Tier 2 (1.0% NAV, 15% cap bucket -> +$3,197 on 4H / PF 1.24)
+    "VCP": 80.0,            # Tier 2 (0.8% NAV, 10% cap bucket -> +$2,903 on 4H+1D)
+    "DONCHIAN_1D": 75.0,    # Tier 2 (0.75% NAV, 10% cap bucket -> +$2,256 / PF 1.55)
+    "ORDERFLOW": 50.0,      # Tier 3 (0.5% NAV, 5% cap bucket -> BTC/ETH + Taker filter PF 1.14)
+    "MEAN_REV": 50.0,       # Tier 3 (0.5% NAV, 3% cap bucket -> selective divergence)
+    "SFP": 35.0,            # Tier 3 (0.35% NAV, 2% cap bucket -> strict 4H/1D TRAMA-locked probe)
+}
+
+PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
+    "total_capital_usd": 10000.0,
+    "max_open_heat_usd": 800.0,
+    "reserve_usd": 1500.0,
+    "reserve_pct": 15.0,
+    "tiers": [
+        {
+            "tier": "Tier 1 · Chủ lực Swing (40%)",
+            "strategy": "TREND_EMA_1D",
+            "label": "6. Trend EMA20/50 1D (Chủ lực)",
+            "pct": 40.0,
+            "budget_usd": 4000.0,
+            "risk_per_trade_usd": 100.0,
+            "max_positions": 4,
+            "timeframe": "1D",
+            "backtest_note": "Binance 2025-2026: +$6,407 (PF 2.05) · Đánh 1x ($1k-$2.5k/mã)",
+        },
+        {
+            "tier": "Tier 2 · Động cơ 4H-1D (15%)",
+            "strategy": "PULLBACK",
+            "label": "2. Trend Pullback hợp lưu",
+            "pct": 15.0,
+            "budget_usd": 1500.0,
+            "risk_per_trade_usd": 100.0,
+            "max_positions": 2,
+            "timeframe": "4H / 1D",
+            "backtest_note": "Binance 4H: +$3,197 (WR 54.6%, PF 1.24, MaxDD -$1,365)",
+        },
+        {
+            "tier": "Tier 2 · Động cơ 4H-1D (10%)",
+            "strategy": "VCP",
+            "label": "3. Nén biến động (VCP/Squeeze)",
+            "pct": 10.0,
+            "budget_usd": 1000.0,
+            "risk_per_trade_usd": 80.0,
+            "max_positions": 2,
+            "timeframe": "1D / 4H",
+            "backtest_note": "Bỏ 1H nhiễu; 4H +$1,877 (PF 1.12) & 1D +$1,027 (PF 2.45)",
+        },
+        {
+            "tier": "Tier 2 · Động cơ 4H-1D (10%)",
+            "strategy": "DONCHIAN_1D",
+            "label": "7. Turtle Donchian 20D/10D (1D)",
+            "pct": 10.0,
+            "budget_usd": 1000.0,
+            "risk_per_trade_usd": 75.0,
+            "max_positions": 2,
+            "timeframe": "1D",
+            "backtest_note": "Binance 2025-2026: +$2,256 (PF 1.55; riêng 2026 PF 3.24)",
+        },
+        {
+            "tier": "Tier 3 · Bổ trợ (5%)",
+            "strategy": "ORDERFLOW",
+            "label": "5. Phái sinh quá tải (Orderflow)",
+            "pct": 5.0,
+            "budget_usd": 500.0,
+            "risk_per_trade_usd": 50.0,
+            "max_positions": 1,
+            "timeframe": "1H / 4H",
+            "backtest_note": "Khóa BTC/ETH + Taker xác nhận (+$325, PF 1.14 vs -4.4k Altcoin)",
+        },
+        {
+            "tier": "Tier 3 · Bổ trợ (3%)",
+            "strategy": "MEAN_REV",
+            "label": "4. Mean Reversion + Phân kỳ",
+            "pct": 3.0,
+            "budget_usd": 300.0,
+            "risk_per_trade_usd": 50.0,
+            "max_positions": 1,
+            "timeframe": "4H / 1H",
+            "backtest_note": "Phân kỳ RSI hiếm nhưng chuẩn (1H WR 61.1%, PF 1.23)",
+        },
+        {
+            "tier": "Tier 3 · Thăm dò (2%)",
+            "strategy": "SFP",
+            "label": "1. Quét thanh khoản (SFP)",
+            "pct": 2.0,
+            "budget_usd": 200.0,
+            "risk_per_trade_usd": 35.0,
+            "max_positions": 1,
+            "timeframe": "4H / 1D",
+            "backtest_note": "Bỏ 1H/15M (-$7k phí), khóa TRAMA 1D + râu >= 1.4x thân",
+        },
+        {
+            "tier": "Dự phòng & Spot DCA (15%)",
+            "strategy": "RESERVE",
+            "label": "Tiền mặt dự phòng & BTC Spot DCA",
+            "pct": 15.0,
+            "budget_usd": 1500.0,
+            "risk_per_trade_usd": 0.0,
+            "max_positions": 0,
+            "timeframe": "Spot <= $40,500",
+            "backtest_note": "Đệm an toàn chống chuỗi SL & mua Spot BTC vùng đáy sâu",
+        },
+    ],
+}
+
+
+def get_strategy_risk_usd(
+    strategy: str,
+    base_risk_usd: float = 100.0,
+    downscaled: bool = False,
+) -> float:
+    """Return calibrated per-trade risk ($) for a $10,000 portfolio based on backtest PF/DD."""
+    st = str(strategy or "").upper()
+    ref_risk = STRATEGY_BASE_RISK_10K.get(st, 50.0)
+    scale = max(0.25, min(1.5, float(base_risk_usd) / 100.0)) if base_risk_usd > 0 else 0.5
+    if downscaled:
+        scale = min(scale, 0.5)
+    return round(ref_risk * scale, 2)
+
 TIMEFRAME_DESCRIPTIONS: dict[str, str] = {
     "15M": "Khung ngắn (15p)",
     "30M": "Khung ngắn (30p)",
@@ -681,8 +804,10 @@ def compute_five_strategy_levels(
     dec: int = 2,
     extra_sl_price: float | None = None,
     min_sl_pct: float = 2.0,
+    tp1_r_mult: float = 1.0,
+    tp2_r_mult: float = 2.5,
 ) -> tuple[float, float, float, float, float]:
-    """Enforce SL >= max(min_sl_pct, 1.8x ATR) (anti-noise) and TP1 = 1.0R (50% lock + BE), TP2 = 2.5R."""
+    """Enforce SL >= max(min_sl_pct, 1.8x ATR) (anti-noise) and configurable TP1/TP2 multiples."""
     raw_atr = atr_pct if (atr_pct and atr_pct > 0) else 1.5
     sl_pct = max(float(min_sl_pct), 1.8 * raw_atr)
     if extra_sl_price and entry_price > 0:
@@ -693,8 +818,8 @@ def compute_five_strategy_levels(
     sl_pct = round(min(14.0, sl_pct), 2)
     sl_ratio = sl_pct / 100.0
     sl = round(entry_price * (1.0 - sl_ratio) if is_long else entry_price * (1.0 + sl_ratio), dec)
-    tp1 = round(entry_price * (1.0 + 1.0 * sl_ratio) if is_long else entry_price * (1.0 - 1.0 * sl_ratio), dec)
-    tp2 = round(entry_price * (1.0 + 2.5 * sl_ratio) if is_long else entry_price * (1.0 - 2.5 * sl_ratio), dec)
+    tp1 = round(entry_price * (1.0 + float(tp1_r_mult) * sl_ratio) if is_long else entry_price * (1.0 - float(tp1_r_mult) * sl_ratio), dec)
+    tp2 = round(entry_price * (1.0 + float(tp2_r_mult) * sl_ratio) if is_long else entry_price * (1.0 - float(tp2_r_mult) * sl_ratio), dec)
     capital = round(risk_usd / sl_ratio, 2)
     return sl_pct, sl, tp1, tp2, capital
 
@@ -706,8 +831,10 @@ def _detect_sfp_signal(
     risk_usd: float,
     dec: int,
 ) -> dict[str, Any] | None:
-    """1. Liquidity Sweep / Swing Failure Pattern (SFP) across timeframes + LuxAlgo filter."""
-    for tf in TIMEFRAME_SCAN_ORDER:
+    """1. Optimized SFP (4H/1D/1W only, strict rejection wick >= 1.4x body + 1D TRAMA trend lock)."""
+    s1d = tf_map.get("1D")
+    trama_1d_st = str(_get_tf_field(s1d, "trama_state", "") or "")
+    for tf in ("4H", "1D", "1W"):
         snap = tf_map.get(tf)
         if not snap:
             continue
@@ -720,18 +847,19 @@ def _detect_sfp_signal(
         prior_high = max(float(c["high"]) for c in prior)
         o_p, h_p, l_p, c_p = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
         if c_p <= 0 or abs(live_price - c_p) / c_p > 0.025:
-            continue  # Skip stale/drifted SFP where live price already moved >2.5% away from sweep close
+            continue
         body = max(abs(c_p - o_p), c_p * 0.0005)
         atr_pct = _get_tf_field(snap, "atr_pct")
         sr_sig = str(_get_tf_field(snap, "sr_break_signal", "") or "")
         trama_st = str(_get_tf_field(snap, "trama_state", "") or "")
+        vol_r = _get_tf_field(snap, "vol_ratio")
+        vol_ok = (vol_r is None) or (float(vol_r) >= 1.15)
 
-        # Bullish SFP: swept 0.2%-2.2% below prior swing low, then closed back above with lower rejection wick
         if prior_low > 0 and (prior_low * 0.978 <= l_p < prior_low * 0.998) and c_p > prior_low:
-            if sr_sig == "Break Support (Vol Xác nhận)":
-                continue  # Confirmed high-volume breakdown: do not catch falling knife
+            if sr_sig == "Break Support (Vol Xác nhận)" or trama_1d_st == "Dưới TRAMA (Giảm)":
+                continue
             lower_wick = min(o_p, c_p) - l_p
-            if lower_wick >= 1.1 * body or c_p > o_p:
+            if lower_wick >= 1.1 * body and (vol_ok or "Fakeout Hỗ trợ" in sr_sig):
                 conf = 82
                 lux_tags: list[str] = []
                 if "Fakeout Hỗ trợ" in sr_sig:
@@ -741,7 +869,9 @@ def _detect_sfp_signal(
                     conf += 2
                     lux_tags.append("Trên TRAMA")
                 lux_note = f" + LuxAlgo ({', '.join(lux_tags)})" if lux_tags else ""
-                sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, True, atr_pct, risk_usd, dec, extra_sl_price=l_p)
+                sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
+                    live_price, True, atr_pct, risk_usd, dec, extra_sl_price=l_p, min_sl_pct=2.2
+                )
                 return {
                     "strategy": "SFP",
                     "label": "1. Quét thanh khoản (SFP)",
@@ -755,17 +885,17 @@ def _detect_sfp_signal(
                     "tp1": tp1,
                     "tp2": tp2,
                     "capital_usd": cap,
+                    "risk_usd": risk_usd,
                     "confidence": min(95, conf),
                     "regime": f"Sweep / Reclaim ({tf})",
                     "reason": f"Nến {tf} quét đáy {prior_low:.{dec}f} (râu {l_p:.{dec}f}) rồi đóng rút chân lên {c_p:.{dec}f}{lux_note}",
                 }
 
-        # Bearish SFP: swept 0.2%-2.2% above prior swing high, then closed back below with upper rejection wick
         if prior_high > 0 and (prior_high * 1.002 < h_p <= prior_high * 1.022) and c_p < prior_high:
-            if sr_sig == "Break Resistance (Vol Xác nhận)":
-                continue  # Confirmed high-volume breakout: do not short into strength
+            if sr_sig == "Break Resistance (Vol Xác nhận)" or trama_1d_st == "Trên TRAMA (Tăng)":
+                continue
             upper_wick = h_p - max(o_p, c_p)
-            if upper_wick >= 1.1 * body or c_p < o_p:
+            if upper_wick >= 1.1 * body and (vol_ok or "Fakeout Kháng cự" in sr_sig):
                 conf = 82
                 lux_tags = []
                 if "Fakeout Kháng cự" in sr_sig:
@@ -775,7 +905,9 @@ def _detect_sfp_signal(
                     conf += 2
                     lux_tags.append("Dưới TRAMA")
                 lux_note = f" + LuxAlgo ({', '.join(lux_tags)})" if lux_tags else ""
-                sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(live_price, False, atr_pct, risk_usd, dec, extra_sl_price=h_p)
+                sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
+                    live_price, False, atr_pct, risk_usd, dec, extra_sl_price=h_p, min_sl_pct=2.2
+                )
                 return {
                     "strategy": "SFP",
                     "label": "1. Quét thanh khoản (SFP)",
@@ -789,6 +921,7 @@ def _detect_sfp_signal(
                     "tp1": tp1,
                     "tp2": tp2,
                     "capital_usd": cap,
+                    "risk_usd": risk_usd,
                     "confidence": min(95, conf),
                     "regime": f"Sweep / Reclaim ({tf})",
                     "reason": f"Nến {tf} quét đỉnh {prior_high:.{dec}f} (râu {h_p:.{dec}f}) rồi đóng rút râu xuống {c_p:.{dec}f}{lux_note}",
@@ -804,10 +937,10 @@ def _detect_pullback_signal(
     risk_usd: float,
     dec: int,
 ) -> dict[str, Any] | None:
-    """2. Trend Pullback to Confluence across timeframes (ADX > 25 + TRAMA + EMA/Pivot/S-R/Fib)."""
+    """2. Trend Pullback to Confluence prioritizing 4H/1D/1W (ADX > 25 + TRAMA + EMA/Pivot/S-R/Fib)."""
     if live_price <= 0:
         return None
-    for tf in ("4H", "1D", "1W", "1M", "1H", "30M", "15M"):
+    for tf in ("4H", "1D", "1W", "1H"):
         snap = tf_map.get(tf)
         if not snap:
             continue
@@ -910,12 +1043,12 @@ def _detect_vcp_signal(
     risk_usd: float,
     dec: int,
 ) -> dict[str, Any] | None:
-    """3. Volatility Contraction Pattern (VCP + LuxAlgo Volume Oscillator S/R Breaks & ATR 1D guard)."""
+    """3. Volatility Contraction Pattern optimized on 1D & 4H (skips 1H/15M fee bleed)."""
     s1d = tf_map.get("1D")
     atr_1d = _get_tf_field(s1d, "atr_pct")
     high_vol_1d = atr_1d is not None and float(atr_1d) > 5.0
 
-    for tf in TIMEFRAME_SCAN_ORDER:
+    for tf in ("1D", "4H", "1W"):
         snap = tf_map.get(tf)
         if not snap:
             continue
@@ -1017,7 +1150,7 @@ def _detect_mean_rev_signal(
     s4h = tf_map.get("4H")
     adx_4h = float(_get_tf_field(s4h, "adx14") or 20.0)
 
-    for tf in TIMEFRAME_SCAN_ORDER:
+    for tf in ("4H", "1H", "1D"):
         snap = tf_map.get(tf)
         if not snap:
             continue
@@ -1119,7 +1252,7 @@ def _detect_orderflow_signal(
     dec: int,
     summary: AssetSummary | None = None,
 ) -> dict[str, Any] | None:
-    """5. Orderflow & Squeeze Fade anchored at Pivot/LuxAlgo S/R across trigger timeframes."""
+    """5. Orderflow & Squeeze Fade (prioritizes BTC/ETH; Altcoins require full Taker confirmation)."""
     if deriv is None or live_price <= 0:
         return None
     s4h = tf_map.get("4H")
@@ -1128,8 +1261,10 @@ def _detect_orderflow_signal(
     basis = deriv.basis_pct
     lsr = deriv.long_short_ratio
     taker = deriv.taker_buy_sell_ratio
+    if symbol not in {"BTC", "ETH"} and (taker is None or abs(w_score) >= 4.5):
+        return None
 
-    for tf in ("1H", "30M", "15M", "4H"):
+    for tf in ("1H", "4H"):
         snap = tf_map.get(tf)
         if not snap:
             continue
@@ -1227,16 +1362,186 @@ def _detect_orderflow_signal(
     return None
 
 
+def _detect_trend_ema_1d_signal(
+    symbol: str,
+    tf_map: dict[str, Any],
+    summary: AssetSummary,
+    live_price: float,
+    risk_usd: float,
+    dec: int,
+) -> dict[str, Any] | None:
+    """6. Daily Trend Following EMA20/EMA50 + TRAMA(99) (Binance 2025-2026 #1 Performer: +$6,407 / PF 2.05)."""
+    s1d = tf_map.get("1D")
+    if not s1d or live_price <= 0:
+        return None
+    ema20 = _get_tf_field(s1d, "ema20")
+    ema50 = _get_tf_field(s1d, "ema50")
+    if ema20 is None or ema50 is None:
+        return None
+    e20, e50 = float(ema20), float(ema50)
+    adx_1d = float(_get_tf_field(s1d, "adx14") or 0.0)
+    if adx_1d < 18.0:
+        return None
+
+    trama_1d_st = str(_get_tf_field(s1d, "trama_state", "") or "")
+    if trama_1d_st == "TRAMA Đi ngang (Sideway)":
+        return None
+    pct_e20 = _get_tf_field(s1d, "pct_vs_ema20")
+    atr_1d = _get_tf_field(s1d, "atr_pct") or summary.atr_4h_pct
+    s1w = tf_map.get("1W")
+    w_trama = str(_get_tf_field(s1w, "trama_state", "") or "")
+
+    if live_price > e20 > e50 and trama_1d_st != "Dưới TRAMA (Giảm)":
+        if pct_e20 is not None and float(pct_e20) > 6.5:
+            return None
+        conf = 85 + (4 if "Trên TRAMA" in trama_1d_st else 0) + (3 if "Trên TRAMA" in w_trama else 0)
+        sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
+            live_price, True, atr_1d, risk_usd, dec, min_sl_pct=4.0, tp1_r_mult=1.5, tp2_r_mult=3.0
+        )
+        return {
+            "strategy": "TREND_EMA_1D",
+            "label": "6. Trend EMA20/50 1D (Chủ lực)",
+            "symbol": symbol,
+            "timeframe": "1D",
+            "timeframe_note": describe_timeframe_note("1D"),
+            "direction": "Long",
+            "entry": round(live_price, dec),
+            "sl": sl,
+            "sl_pct": sl_pct,
+            "tp1": tp1,
+            "tp2": tp2,
+            "capital_usd": cap,
+            "risk_usd": risk_usd,
+            "confidence": min(95, conf),
+            "regime": f"EMA20>50 1D (ADX {adx_1d:.0f})",
+            "reason": f"Xu hướng tăng 1D chuẩn EMA20 ({e20:.{dec}f}) > EMA50 ({e50:.{dec}f}) + TRAMA ({trama_1d_st or 'OK'})",
+        }
+
+    if live_price < e20 < e50 and trama_1d_st != "Trên TRAMA (Tăng)":
+        if pct_e20 is not None and float(pct_e20) < -6.5:
+            return None
+        conf = 85 + (4 if "Dưới TRAMA" in trama_1d_st else 0) + (3 if "Dưới TRAMA" in w_trama else 0)
+        sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
+            live_price, False, atr_1d, risk_usd, dec, min_sl_pct=4.0, tp1_r_mult=1.5, tp2_r_mult=3.0
+        )
+        return {
+            "strategy": "TREND_EMA_1D",
+            "label": "6. Trend EMA20/50 1D (Chủ lực)",
+            "symbol": symbol,
+            "timeframe": "1D",
+            "timeframe_note": describe_timeframe_note("1D"),
+            "direction": "Short",
+            "entry": round(live_price, dec),
+            "sl": sl,
+            "sl_pct": sl_pct,
+            "tp1": tp1,
+            "tp2": tp2,
+            "capital_usd": cap,
+            "risk_usd": risk_usd,
+            "confidence": min(95, conf),
+            "regime": f"EMA20<50 1D (ADX {adx_1d:.0f})",
+            "reason": f"Xu hướng giảm 1D chuẩn EMA20 ({e20:.{dec}f}) < EMA50 ({e50:.{dec}f}) + TRAMA ({trama_1d_st or 'OK'})",
+        }
+    return None
+
+
+def _detect_donchian_1d_signal(
+    symbol: str,
+    tf_map: dict[str, Any],
+    live_price: float,
+    risk_usd: float,
+    dec: int,
+) -> dict[str, Any] | None:
+    """7. Turtle Donchian 20D/10D Channel Breakout on 1D (Binance 2026 PF 3.24 / 2Y PF 1.55)."""
+    s1d = tf_map.get("1D")
+    if not s1d or live_price <= 0:
+        return None
+    candles = [c for c in _get_tf_candles(s1d, limit=24) if c.get("is_closed", True)]
+    if len(candles) < 15:
+        return None
+    last = candles[-1]
+    lookback = candles[-21:-1] if len(candles) >= 21 else candles[:-1]
+    exit_chan = candles[-11:-1] if len(candles) >= 11 else candles[:-1]
+    hi20 = max(float(c["high"]) for c in lookback)
+    lo20 = min(float(c["low"]) for c in lookback)
+    hi10 = max(float(c["high"]) for c in exit_chan)
+    lo10 = min(float(c["low"]) for c in exit_chan)
+    c_p = float(last["close"])
+    if c_p <= 0 or abs(live_price - c_p) / c_p > 0.03:
+        return None
+
+    atr_1d = _get_tf_field(s1d, "atr_pct")
+    sr_sig = str(_get_tf_field(s1d, "sr_break_signal", "") or "")
+    trama_st = str(_get_tf_field(s1d, "trama_state", "") or "")
+
+    if c_p > hi20 and trama_st != "Dưới TRAMA (Giảm)" and sr_sig != "Fakeout Kháng cự (Rút râu)":
+        conf = 81 + (5 if "Vol Xác nhận" in sr_sig else 0) + (3 if "Trên TRAMA" in trama_st else 0)
+        sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
+            live_price, True, atr_1d, risk_usd, dec, min_sl_pct=3.0, tp1_r_mult=1.5, tp2_r_mult=3.0
+        )
+        return {
+            "strategy": "DONCHIAN_1D",
+            "label": "7. Turtle Donchian 20D/10D (1D)",
+            "symbol": symbol,
+            "timeframe": "1D",
+            "timeframe_note": describe_timeframe_note("1D"),
+            "direction": "Long",
+            "entry": round(live_price, dec),
+            "sl": sl,
+            "sl_pct": sl_pct,
+            "tp1": tp1,
+            "tp2": tp2,
+            "capital_usd": cap,
+            "risk_usd": risk_usd,
+            "confidence": min(93, conf),
+            "regime": "Donchian 20D Breakout",
+            "reason": f"Đóng nến 1D ({c_p:.{dec}f}) phá đỉnh 20 ngày ({hi20:.{dec}f}) · Trailing exit 10D @ {lo10:.{dec}f}",
+        }
+
+    if c_p < lo20 and trama_st != "Trên TRAMA (Tăng)" and sr_sig != "Fakeout Hỗ trợ (Rút chân)":
+        conf = 81 + (5 if "Vol Xác nhận" in sr_sig else 0) + (3 if "Dưới TRAMA" in trama_st else 0)
+        sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
+            live_price, False, atr_1d, risk_usd, dec, min_sl_pct=3.0, tp1_r_mult=1.5, tp2_r_mult=3.0
+        )
+        return {
+            "strategy": "DONCHIAN_1D",
+            "label": "7. Turtle Donchian 20D/10D (1D)",
+            "symbol": symbol,
+            "timeframe": "1D",
+            "timeframe_note": describe_timeframe_note("1D"),
+            "direction": "Short",
+            "entry": round(live_price, dec),
+            "sl": sl,
+            "sl_pct": sl_pct,
+            "tp1": tp1,
+            "tp2": tp2,
+            "capital_usd": cap,
+            "risk_usd": risk_usd,
+            "confidence": min(93, conf),
+            "regime": "Donchian 20D Breakdown",
+            "reason": f"Đóng nến 1D ({c_p:.{dec}f}) thủng đáy 20 ngày ({lo20:.{dec}f}) · Trailing exit 10D @ {hi10:.{dec}f}",
+        }
+    return None
+
+
 def scan_five_strategies(
     summaries: list[AssetSummary],
     derivatives: list[CryptoDerivativesSnapshot],
     tf_maps: dict[str, dict[str, Any]],
     live_prices: dict[str, float],
-    risk_usd: float = 50.0,
+    risk_usd: float = 100.0,
+    use_allocation: bool = True,
 ) -> list[dict[str, Any]]:
-    """Scan all USD assets across all 5 high-probability technical trading methods."""
+    """Scan all USD assets across the 7 optimized strategies calibrated for $10,000 capital."""
     deriv_map = {d.symbol: d for d in derivatives}
     found: list[dict[str, Any]] = []
+    downscaled = float(risk_usd) <= 55.0
+
+    def _risk_for(code: str) -> float:
+        if not use_allocation:
+            return float(risk_usd)
+        return get_strategy_risk_usd(code, base_risk_usd=max(50.0, float(risk_usd)), downscaled=downscaled)
+
     for s in summaries:
         if s.currency != "USD":
             continue
@@ -1247,14 +1552,17 @@ def scan_five_strategies(
         dec = 0 if s.currency == "VND" else 2
 
         for sig in (
-            _detect_sfp_signal(s.symbol, tf_map, price, risk_usd, dec),
-            _detect_pullback_signal(s.symbol, tf_map, s, price, risk_usd, dec),
-            _detect_vcp_signal(s.symbol, tf_map, price, risk_usd, dec),
-            _detect_mean_rev_signal(s.symbol, tf_map, price, risk_usd, dec),
-            _detect_orderflow_signal(s.symbol, tf_map, deriv_map.get(s.symbol), price, risk_usd, dec, summary=s),
+            _detect_trend_ema_1d_signal(s.symbol, tf_map, s, price, _risk_for("TREND_EMA_1D"), dec),
+            _detect_donchian_1d_signal(s.symbol, tf_map, price, _risk_for("DONCHIAN_1D"), dec),
+            _detect_pullback_signal(s.symbol, tf_map, s, price, _risk_for("PULLBACK"), dec),
+            _detect_vcp_signal(s.symbol, tf_map, price, _risk_for("VCP"), dec),
+            _detect_mean_rev_signal(s.symbol, tf_map, price, _risk_for("MEAN_REV"), dec),
+            _detect_orderflow_signal(s.symbol, tf_map, deriv_map.get(s.symbol), price, _risk_for("ORDERFLOW"), dec, summary=s),
+            _detect_sfp_signal(s.symbol, tf_map, price, _risk_for("SFP"), dec),
         ):
             if sig is not None:
                 sig.setdefault("timeframe_note", describe_timeframe_note(sig.get("timeframe", "4H")))
+                sig.setdefault("risk_usd", _risk_for(sig["strategy"]))
                 found.append(sig)
 
     found.sort(key=lambda x: x["confidence"], reverse=True)
@@ -1367,9 +1675,10 @@ def build_bot_insight(
             **asdict(gov),
             "active_correlated_directions": sorted(gov.active_correlated_directions),
         },
+        "portfolio_allocation": PORTFOLIO_ALLOCATION_10K,
         "primary_call": primary_call,
         "btc_dca": btc_dca,
         "soft_sl_warnings": soft_sl_warnings,
         "active_guards": active_guards[:8],
-        "five_strategy_signals": five_signals[:12],
+        "five_strategy_signals": five_signals[:16],
     }

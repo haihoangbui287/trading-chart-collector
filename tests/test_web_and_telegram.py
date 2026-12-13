@@ -491,7 +491,7 @@ class TestTelegramAndWeb(unittest.TestCase):
             perf = st.summarize_performance()
             self.assertEqual(perf.best_strategy, "SFP")
             by_code = {r.strategy: r for r in perf.by_strategy}
-            self.assertEqual(len(by_code), 5)  # All 5 core strategies always represented
+            self.assertEqual(len(by_code), 7)  # All 7 optimized core strategies always represented
             self.assertAlmostEqual(by_code["SFP"].win_rate_pct, 100.0, places=1)
             self.assertAlmostEqual(by_code["VCP"].win_rate_pct, 50.0, places=1)
 
@@ -500,7 +500,7 @@ class TestTelegramAndWeb(unittest.TestCase):
                 lambda: {"updated_at_local": "2026-12-10 08:50", "performance": {"closed_orders": perf.closed_orders, "wins": perf.wins, "losses": perf.losses, "win_rate_pct": perf.win_rate_pct, "net_pnl_usd": perf.net_pnl_usd, "best_strategy": perf.best_strategy, "by_strategy": [r.__dict__ for r in perf.by_strategy]}},
             )
             txt = poller.handle_command("/hieusuat")
-            self.assertIn("THỐNG KÊ HIỆU SUẤT 5 PHƯƠNG THỨC", txt)
+            self.assertIn("THỐNG KÊ HIỆU SUẤT 7 PHƯƠNG THỨC", txt)
             self.assertIn("TỐT NHẤT", txt)
             self.assertIn("SFP", txt)
 
@@ -795,15 +795,49 @@ class TestTelegramAndWeb(unittest.TestCase):
             support_near=99.0, resistance_near=105.0, suggested_sl_pct=3.0,
             suggested_position_usd=1666.0, tp1_price=105.0, tp2_price=108.0, alerts="", source_summary="Test",
         )
-        sigs_15m = [s for s in scan_five_strategies([btc], [], {"BTC": {"15M": {"candles": sfp_candles, "atr_pct": 1.2}}}, {"BTC": 101.2}) if s["strategy"] == "SFP"]
-        self.assertEqual(len(sigs_15m), 1)
-        self.assertEqual(sigs_15m[0]["timeframe"], "15M")
-        self.assertEqual(sigs_15m[0]["timeframe_note"], "Khung ngắn (15p)")
+        # Optimized SFP filters out noisy 15M/1H timeframes; detects cleanly on 1W/4H/1D
+        sigs_15m_sfp = [s for s in scan_five_strategies([btc], [], {"BTC": {"15M": {"candles": sfp_candles, "atr_pct": 1.2}}}, {"BTC": 101.2}) if s["strategy"] == "SFP"]
+        self.assertEqual(sigs_15m_sfp, [])
 
         sigs_1w = [s for s in scan_five_strategies([btc], [], {"BTC": {"1W": {"candles": sfp_candles, "atr_pct": 3.5}}}, {"BTC": 101.2}) if s["strategy"] == "SFP"]
         self.assertEqual(len(sigs_1w), 1)
         self.assertEqual(sigs_1w[0]["timeframe"], "1W")
         self.assertEqual(sigs_1w[0]["timeframe_note"], "Khung Tuần (1W)")
+        self.assertEqual(sigs_1w[0]["risk_usd"], 35.0)
+
+        # New Method 6 (TREND_EMA_1D) & Method 7 (DONCHIAN_1D) + $10,000 tiered risk weights
+        don_candles = [
+            {"open": 100.0, "high": 105.0, "low": 95.0, "close": 102.0, "volume": 100.0, "is_closed": True}
+            for _ in range(20)
+        ] + [
+            {"open": 104.0, "high": 108.0, "low": 103.0, "close": 107.0, "volume": 180.0, "is_closed": True}
+        ]
+        sol = AssetSummary(
+            symbol="SOL", name="Solana", category="crypto", currency="USD",
+            current_price=107.0, change_1h_pct=1.0, change_1d_pct=3.0, score_1m=4.0, score_1w=4.0,
+            score_1d=5.0, score_4h=4.0, score_1h=4.0, weighted_score=4.5, rating_5_tier="MILD LONG",
+            trigger_1h="", rsi_4h=60.0, rsi_1d=62.0, ema20_4h=103.0, ema50_4h=99.0, atr_4h_pct=3.0,
+            support_near=100.0, resistance_near=112.0, suggested_sl_pct=4.0,
+            suggested_position_usd=2500.0, tp1_price=114.0, tp2_price=120.0, alerts="", source_summary="Test",
+        )
+        new_tf_map = {
+            "1D": {
+                "ema20": 103.0,
+                "ema50": 98.0,
+                "adx14": 24.0,
+                "pct_vs_ema20": 3.8,
+                "atr_pct": 3.0,
+                "trama_state": "Trên TRAMA (Tăng)",
+                "sr_break_signal": "Break Resistance (Vol Xác nhận)",
+                "candles": don_candles,
+            }
+        }
+        new_sigs = {s["strategy"]: s for s in scan_five_strategies([sol], [], {"SOL": new_tf_map}, {"SOL": 107.0}, risk_usd=100.0)}
+        self.assertIn("TREND_EMA_1D", new_sigs)
+        self.assertIn("DONCHIAN_1D", new_sigs)
+        self.assertEqual(new_sigs["TREND_EMA_1D"]["risk_usd"], 100.0)
+        self.assertEqual(new_sigs["DONCHIAN_1D"]["risk_usd"], 75.0)
+        self.assertEqual(new_sigs["TREND_EMA_1D"]["timeframe"], "1D")
 
     def test_telegram_alert_confirm_buttons_sync_web_and_sheet(self) -> None:
         # 1. AlertDeduplicator attaches inline confirmation keyboard for NEAR_SL / HIT_TP1 / HIT_ENTRY

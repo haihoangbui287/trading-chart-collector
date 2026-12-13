@@ -43,6 +43,7 @@ from src.telegram.bot import (
 from src.utils.http import build_session
 from src.web.bot_strategy import (
     CORRELATED_CRYPTO_BASKET,
+    PORTFOLIO_ALLOCATION_10K,
     assess_portfolio_context,
     build_bot_insight,
     describe_timeframe_note,
@@ -831,13 +832,20 @@ class MarketStateService:
 
         max_pos = int(settings.get("max_open_positions", 10))
         active_syms = {o.symbol for o in active}
-        active_strategies = {o.strategy for o in active if o.strategy}
+        strat_counts: dict[str, int] = {}
+        for o in active:
+            if o.strategy:
+                strat_counts[o.strategy] = strat_counts.get(o.strategy, 0) + 1
+        max_per_strat = {
+            t["strategy"]: int(t.get("max_positions", 1))
+            for t in PORTFOLIO_ALLOCATION_10K.get("tiers", [])
+        }
         open_risk = gov.open_heat_usd
         corr_dirs = set(gov.active_correlated_directions)
         created_events: list[dict[str, Any]] = []
 
-        # 0. High-Probability 5-Strategy Auto-Bot (SFP, PULLBACK, VCP, MEAN_REV, ORDERFLOW)
-        # Enforces SL >= 1.8x ATR and TP1 = 1.0R (50% lock + BE), max 1 live trade per strategy
+        # 0. High-Probability 7-Method Auto-Bot calibrated for $10,000 portfolio
+        # Enforces SL >= 1.8x ATR and per-strategy risk weighting ($100/$80/$75/$50/$35)
         if run_five:
             strat_risk = min(gov.effective_4h_risk_usd, 50.0) if gov.downscaled_to_50 else gov.effective_4h_risk_usd
             summ_map = {s.symbol: s for s in summaries_copy}
@@ -853,7 +861,8 @@ class MarketStateService:
                     break
                 sym = sig["symbol"]
                 st_code = sig["strategy"]
-                if sym in active_syms or st_code in active_strategies:
+                cap_for_strat = max_per_strat.get(st_code, 1)
+                if sym in active_syms or strat_counts.get(st_code, 0) >= cap_for_strat:
                     continue
                 is_long = sig["direction"] == "Long"
                 dir_key = "LONG" if is_long else "SHORT"
@@ -862,7 +871,8 @@ class MarketStateService:
                 flt = evaluate_asset_filters(sym, tf_maps.get(sym), deriv_by_sym.get(sym), summ_map.get(sym), short_by_sym.get(sym))
                 if st_code not in {"SFP", "MEAN_REV", "ORDERFLOW"} and ((not is_long and flt.block_short) or (is_long and flt.block_long_chase)):
                     continue
-                if open_risk + strat_risk > gov.max_heat_usd:
+                sig_risk = float(sig.get("risk_usd") or strat_risk)
+                if open_risk + sig_risk > gov.max_heat_usd:
                     continue
                 live_p = float(prices_copy.get(sym) or 0.0)
                 if live_p > 0 and abs(float(sig["entry"]) - live_p) / live_p > 0.015:
@@ -870,6 +880,7 @@ class MarketStateService:
                     continue
                 dec = 0 if sym == "FPT" else 2
                 tf_note = sig.get("timeframe_note") or describe_timeframe_note(sig.get("timeframe", "4H"))
+                tp1_lbl = "TP1=1.5R" if st_code in {"TREND_EMA_1D", "DONCHIAN_1D"} else "TP1=1.0R"
                 order = self.orders_store.create_order(
                     {
                         "symbol": sym,
@@ -882,8 +893,8 @@ class MarketStateService:
                         "tp2": sig["tp2"],
                         "capital_usd": sig["capital_usd"],
                         "note": (
-                            f"[{st_code} | Khung sử dụng: {tf_note}] {sig['label']} | "
-                            f"{sig['reason']} | SL {sig['sl_pct']:.1f}% (>=1.8x ATR), TP1=1.0R (50%+BE)"
+                            f"[{st_code} | Khung sử dụng: {tf_note} | Risk ${sig_risk:.0f}/$10k] {sig['label']} | "
+                            f"{sig['reason']} | SL {sig['sl_pct']:.1f}% (>=1.8x ATR), {tp1_lbl} (50%+BE)"
                         ),
                         "is_auto": True,
                         "strategy": st_code,
@@ -897,16 +908,16 @@ class MarketStateService:
                     pnl_usd=None,
                     detail=(
                         f"[{st_code} · {tf_note}] {sig['direction']} @ {sig['entry']:.{dec}f} | "
-                        f"SL {sig['sl']:.{dec}f} ({sig['sl_pct']:.1f}%) | TP1(1R) {sig['tp1']:.{dec}f} | {sig['reason']}"
+                        f"SL {sig['sl']:.{dec}f} ({sig['sl_pct']:.1f}%) | TP1 {sig['tp1']:.{dec}f} | Risk ${sig_risk:.0f} | {sig['reason']}"
                     ),
                 )
                 created_events.append(ev)
                 self._notify_execution_event(ev)
                 active_syms.add(sym)
-                active_strategies.add(st_code)
+                strat_counts[st_code] = strat_counts.get(st_code, 0) + 1
                 if sym in CORRELATED_CRYPTO_BASKET:
                     corr_dirs.add(dir_key)
-                open_risk += strat_risk
+                open_risk += sig_risk
 
         # Note: Legacy standalone MULTI_TF_4H & SHORT_15M_1H bots are retired;
         # timeframes (15M/30M/1H, 4H, 1D, 1W, 1M) are scanned inside the 5 core methods above.
