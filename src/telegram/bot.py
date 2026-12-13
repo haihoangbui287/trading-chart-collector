@@ -21,6 +21,7 @@ from src.models import (
     ShortTimeframeSummary,
     TimeframeSnapshot,
 )
+from src.web.bot_strategy import get_symbol_strategy_profile
 
 logger = logging.getLogger(__name__)
 
@@ -267,12 +268,15 @@ def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) 
         "",
     ]
     if pc:
+        pc_prof = get_symbol_strategy_profile(pc["symbol"])
+        pc_pref = ", ".join(pc_prof.get("preferred") or ())
         lines.extend(
             [
                 f"🎯 <b>KÈO CHỦ ĐẠO: {_esc(pc['direction'])} {_esc(pc['symbol'])}</b> ({_esc(pc['rating'])} {pc['weighted_score']:+.1f})",
                 f"   Vào lệnh: {_esc(pc['entry_text'])}",
                 f"   SL: <code>{pc['sl']}</code> ({pc['sl_pct']:.1f}%) | TP1: <code>{pc['tp1']}</code> | TP2: <code>{pc['tp2']}</code>",
                 f"   Flip Trigger: {_esc(pc['flip_trigger'])}",
+                f"   Chiến thuật {_esc(pc['symbol'])}: Ưu tiên <b>{_esc(pc_pref)}</b> · {_esc(pc_prof.get('note', ''))}",
             ]
         )
     else:
@@ -291,8 +295,12 @@ def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) 
         for s in five[:6]:
             tf_txt = s.get("timeframe_note") or s.get("timeframe", "4H")
             rk_txt = f" | Risk ${s['risk_usd']:.0f}" if s.get("risk_usd") else ""
+            prof = get_symbol_strategy_profile(s["symbol"])
+            pref_txt = ", ".join(s.get("tactic_preferred") or prof.get("preferred") or ())
+            tactic_note = s.get("tactic_note") or prof.get("note") or ""
             lines.append(
-                f"• <b>[{_esc(s['strategy'])}] {_esc(s['symbol'])}</b> ({_esc(s['direction'])} · {_esc(tf_txt)}{rk_txt}) @ <code>{s['entry']}</code> | SL {s['sl']} | TP1 {s['tp1']}"
+                f"• <b>[{_esc(s['strategy'])}] {_esc(s['symbol'])}</b> ({_esc(s['direction'])} · {_esc(tf_txt)}{rk_txt}) @ <code>{s['entry']}</code> | SL {s['sl']} | TP1 {s['tp1']}\n"
+                f"   Ưu tiên: {_esc(pref_txt)} · {_esc(tactic_note)}"
             )
     alloc = bot_insight.get("portfolio_allocation") or {}
     if alloc.get("tiers"):
@@ -437,7 +445,98 @@ def format_asset_detail_html(
                 f"   S1/R1 (1H): <code>{_fmt_num(short_summary.s1_1h, dec)}</code> / <code>{_fmt_num(short_summary.r1_1h, dec)}</code> | Tín hiệu: {_esc(short_summary.short_signal)}",
             ]
         )
+    prof = get_symbol_strategy_profile(summary.symbol, summary.category)
+    pref_txt = ", ".join(prof.get("preferred") or ())
+    blocked_txt = ", ".join(prof.get("blocked") or ())
+    lines.extend(
+        [
+            "",
+            f"🎯 <b>Chiến thuật Bot ({_esc(summary.symbol)}):</b> Ưu tiên <b>{_esc(pref_txt)}</b>"
+            + (f" | Chặn: {_esc(blocked_txt)}" if blocked_txt else ""),
+            f"   {_esc(prof.get('note', ''))}",
+        ]
+    )
     lines.append(f"🔔 Cảnh báo: {_esc(summary.alerts)}")
+    return "\n".join(lines)
+
+
+def format_year_end_review_html(review: dict[str, Any]) -> str:
+    """Format 2026 Year-End performance review and 2027 regime outlook for Telegram."""
+    kpi = review.get("kpi") or {}
+    by_strat = review.get("by_strategy") or []
+    by_tf = review.get("by_timeframe") or []
+    winners = review.get("top_winners") or []
+    losers = review.get("top_losers") or []
+    reg = review.get("regime_2027") or {}
+
+    lines = [
+        f"🎆 <b>TỔNG KẾT GIAO DỊCH NĂM 2026 &amp; TRIỂN VỌNG 2027</b> ({_esc(review.get('generated_at', ''))} GMT+7)",
+        "",
+        "📊 <b>KPI TỔNG HỢP 2026:</b>",
+        f"• Tổng lệnh: <b>{kpi.get('total_orders', 0)}</b> (Đóng: {kpi.get('closed_orders', 0)} | "
+        f"<b>{kpi.get('wins', 0)}W-{kpi.get('losses', 0)}L</b>)",
+        f"• Win Rate: <b>{kpi.get('win_rate_pct', 0):.1f}%</b> | Profit Factor: <b>{kpi.get('profit_factor', 0):.2f}</b>",
+        f"• Net PnL: <b>${kpi.get('net_pnl_usd', 0):+,.2f}</b> | Expectancy: <b>${kpi.get('expectancy_usd', 0):+.2f}/lệnh</b> | "
+        f"Max DD: <b>${kpi.get('max_drawdown_usd', 0):,.2f}</b>",
+    ]
+    if kpi.get("best_strategy"):
+        lines.append(f"• Phương thức tốt nhất: 🏆 <b>{_esc(kpi['best_strategy'])}</b>")
+
+    if by_strat:
+        lines.append("\n🏅 <b>XẾP HẠNG PHƯƠNG THỨC 2026:</b>")
+        for r in by_strat[:7]:
+            if not (r.get("total_orders") or r.get("closed_orders")):
+                continue
+            lines.append(
+                f"• <b>{_esc(r.get('label') or r.get('strategy'))}</b>: "
+                f"{r.get('wins', 0)}W-{r.get('losses', 0)}L (WR {r.get('win_rate_pct', 0):.1f}%, PF {r.get('profit_factor', 0):.2f}) | "
+                f"PnL <b>${r.get('net_pnl_usd', 0):+.2f}</b>"
+            )
+
+    if by_tf:
+        tf_active = [t for t in by_tf if t.get("total_orders")]
+        if tf_active:
+            lines.append("\n⏱️ <b>THEO KHUNG THỜI GIAN:</b>")
+            for t in tf_active:
+                lines.append(
+                    f"• {_esc(t.get('label'))}: {t.get('closed_orders', 0)} đóng ({t.get('wins', 0)}W-{t.get('losses', 0)}L) | "
+                    f"PnL <b>${t.get('net_pnl_usd', 0):+.2f}</b>"
+                )
+
+    if winners:
+        lines.append("\n🚀 <b>TOP MÃ SINH LỜI TỐT NHẤT:</b>")
+        for w in winners:
+            lines.append(
+                f"• <b>{_esc(w.get('symbol'))}</b>: <b>${w.get('net_pnl_usd', 0):+.2f}</b> "
+                f"({w.get('wins', 0)}W-{w.get('losses', 0)}L, WR {w.get('win_rate_pct', 0):.1f}%)"
+            )
+
+    if losers:
+        lines.append("\n⚠️ <b>TOP MÃ CẦN RÚT KINH NGHIỆM:</b>")
+        for l_row in losers:
+            lines.append(
+                f"• <b>{_esc(l_row.get('symbol'))}</b>: <b>${l_row.get('net_pnl_usd', 0):+.2f}</b> "
+                f"({l_row.get('wins', 0)}W-{l_row.get('losses', 0)}L, WR {l_row.get('win_rate_pct', 0):.1f}%)"
+            )
+
+    lines.extend(
+        [
+            "",
+            f"🔮 <b>TRIỂN VỌNG &amp; KẾ HOẠCH 2027: {_esc(reg.get('outlook_title', ''))}</b>",
+            f"• Phương thức ưu tiên 2027: <b>{_esc(', '.join(reg.get('recommended_strategies') or []))}</b>",
+        ]
+    )
+    alloc = reg.get("recommended_2027_allocation") or {}
+    if alloc:
+        lines.append("• Phân bổ vốn đề xuất 2027:")
+        for k, v in alloc.items():
+            lines.append(f"   - <b>{_esc(k)}</b>: {_esc(v)}")
+    actions = reg.get("action_items") or []
+    if actions:
+        lines.append("• Hành động trọng tâm:")
+        for act in actions[:5]:
+            lines.append(f"   ✓ {_esc(act)}")
+
     return "\n".join(lines)
 
 
@@ -595,6 +694,7 @@ class TelegramBotPoller:
                 f"• <code>/tomtat</code> — Bảng điểm hội tụ {len(summaries) or 40} mã + Vĩ mô\n"
                 "• <code>/chienluoc</code> — Kèo chủ đạo, 5 phương thức, Risk $100/$50 &amp; Spot DCA\n"
                 "• <code>/hieusuat</code> — Bảng xếp hạng Win Rate 5 cách thức giao dịch\n"
+                "• <code>/tongket</code> — Tổng kết 2026 &amp; Triển vọng chiến lược 2027\n"
                 "• <code>/gia ANT</code> (hoặc BTC, NVDA, TSM, BRK.B, FPT...) — Chi tiết 1 mã\n"
                 "• <code>/khungngan</code> — Tín hiệu khung 15M-30M-1H\n"
                 "• <code>/lenh</code> — Theo dõi lệnh đang mở, PnL &amp; Portfolio Heat\n"
@@ -614,6 +714,11 @@ class TelegramBotPoller:
             if not perf:
                 return "⏳ Chưa có dữ liệu hiệu suất."
             return format_strategy_leaderboard_html(perf, updated)
+        if cmd in {"/tongket", "/tongket2026", "/2027", "/review"}:
+            rev = state.get("year_end_review")
+            if not rev:
+                return "⏳ Chưa có dữ liệu tổng kết 2026."
+            return format_year_end_review_html(rev)
         if cmd in {"/khungngan", "/short"}:
             if not short_summaries:
                 return "⏳ Chưa có dữ liệu khung ngắn, vui lòng thử lại sau vài giây."

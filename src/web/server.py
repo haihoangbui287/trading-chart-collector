@@ -130,6 +130,10 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
         snap = state_service.get_snapshot_payload()
         return {"bot_insight": snap["bot_insight"], "settings": snap["settings"]}
 
+    @app.get("/api/review-2026")
+    def review_2026() -> dict[str, Any]:
+        return state_service.get_year_end_review()
+
     @app.get("/api/gemini-prompt")
     def gemini_prompt() -> dict[str, str]:
         return {"prompt": state_service.build_gemini_prompt()}

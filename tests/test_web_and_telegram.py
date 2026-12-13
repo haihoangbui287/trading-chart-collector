@@ -1,7 +1,9 @@
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
@@ -13,10 +15,13 @@ from src.telegram.bot import (
     TelegramNotifier,
     build_order_alert_keyboard,
     format_strategy_leaderboard_html,
+    format_year_end_review_html,
 )
 from src.web.bot_strategy import (
     PORTFOLIO_ALLOCATION_10K,
+    SYMBOL_STRATEGY_PROFILES,
     assess_portfolio_context,
+    build_year_end_2026_review,
     compute_five_strategy_levels,
     compute_short_tf_levels,
     evaluate_asset_filters,
@@ -24,6 +29,8 @@ from src.web.bot_strategy import (
     evaluate_open_soft_sl,
     evaluate_open_trend_trailing,
     evaluate_pending_trailing,
+    evaluate_symbol_tactic_gate,
+    get_symbol_strategy_profile,
     scan_five_strategies,
 )
 from src.web.orders_store import CORE_FIVE_STRATEGIES, OrdersStore
@@ -1146,6 +1153,216 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertIsNone(st.trail_open_order_sl(o_don_short["id"], 198.0, "Backward Short SL"))
             self.assertAlmostEqual(st.get_order(o_ema["id"])["sl"], expected_btc_sl, places=2)
             self.assertAlmostEqual(st.get_order(o_don_short["id"])["sl"], expected_eth_sl, places=2)
+
+    def test_per_symbol_strategy_profiles_and_tactic_gates(self) -> None:
+        self.assertIn("BTC", SYMBOL_STRATEGY_PROFILES)
+        self.assertIn("BRK.B", SYMBOL_STRATEGY_PROFILES)
+        self.assertIn("NVDA", SYMBOL_STRATEGY_PROFILES)
+        self.assertIn("FPT", SYMBOL_STRATEGY_PROFILES)
+
+        def _mk_asset(sym: str, cat: str, price: float, w_score: float, score_1d: float = 4.0) -> AssetSummary:
+            return AssetSummary(
+                symbol=sym, name=sym, category=cat, currency="USD",
+                current_price=price, change_1h_pct=0.5, change_1d_pct=1.0, score_1m=2.0, score_1w=3.0,
+                score_1d=score_1d, score_4h=3.0, score_1h=2.0, weighted_score=w_score, rating_5_tier="MILD LONG",
+                trigger_1h="", rsi_4h=50.0, rsi_1d=50.0, ema20_4h=price, ema50_4h=price, atr_4h_pct=2.0,
+                support_near=price * 0.98, resistance_near=price * 1.02, suggested_sl_pct=3.0,
+                suggested_position_usd=2000.0, tp1_price=price * 1.045, tp2_price=price * 1.075,
+                alerts="", source_summary="Test",
+            )
+
+        don_candles = [
+            {"open": 100.0, "high": 105.0, "low": 95.0, "close": 102.0, "volume": 100.0, "is_closed": True}
+            for _ in range(20)
+        ] + [
+            {"open": 104.0, "high": 108.0, "low": 103.0, "close": 107.0, "volume": 180.0, "is_closed": True}
+        ]
+        vcp_candles = (
+            [{"open": 100.0, "high": 105.0, "low": 95.0, "close": 101.0, "volume": 100.0, "rsi14": 50.0, "is_closed": True} for _ in range(6)]
+            + [{"open": 101.0, "high": 103.0, "low": 100.0, "close": 102.0, "volume": 80.0, "rsi14": 53.0, "is_closed": True} for _ in range(5)]
+            + [{"open": 102.5, "high": 107.0, "low": 102.0, "close": 106.5, "volume": 220.0, "rsi14": 64.0, "is_closed": True}]
+        )
+
+        # 1. BTC allows DONCHIAN_1D and blocks PULLBACK; BNB blocks PULLBACK & VCP
+        btc = _mk_asset("BTC", "crypto", 107.0, 5.0, 5.0)
+        btc_map = {
+            "1D": {"ema20": 103.0, "ema50": 98.0, "adx14": 28.0, "pct_vs_ema20": 3.8, "atr_pct": 3.0, "ma_alignment": "Bullish Stack", "candles": don_candles},
+            "4H": {"adx14": 27.0, "ema20": 106.5, "ema50": 104.0, "s1": 106.6, "vol_ratio": 0.7, "atr_pct": 2.0, "trama_state": "Trên TRAMA (Tăng)"},
+        }
+        btc_sigs = {s["strategy"]: s for s in scan_five_strategies([btc], [], {"BTC": btc_map}, {"BTC": 107.0})}
+        self.assertIn("DONCHIAN_1D", btc_sigs)
+        self.assertNotIn("PULLBACK", btc_sigs)
+        self.assertGreaterEqual(btc_sigs["DONCHIAN_1D"]["confidence"], 85)
+
+        bnb = _mk_asset("BNB", "crypto", 106.5, 5.0, 5.0)
+        bnb_map = {
+            "1D": {"ema20": 103.0, "ema50": 98.0, "adx14": 28.0, "pct_vs_ema20": 3.4, "atr_pct": 2.5, "ma_alignment": "Bullish Stack"},
+            "4H": {"adx14": 27.0, "ema20": 106.2, "ema50": 104.0, "s1": 106.3, "vol_ratio": 1.9, "bb_width_pct": 3.8, "atr_pct": 2.0, "candles": vcp_candles},
+        }
+        bnb_sigs = {s["strategy"]: s for s in scan_five_strategies([bnb], [], {"BNB": bnb_map}, {"BNB": 106.5})}
+        self.assertIn("TREND_EMA_1D", bnb_sigs)
+        self.assertNotIn("PULLBACK", bnb_sigs)
+        self.assertNotIn("VCP", bnb_sigs)
+
+        # 2. ETH boosts TREND_EMA_1D; SOL boosts PULLBACK & blocks chasing Short when RSI 1D <= 33
+        eth = _mk_asset("ETH", "crypto", 106.0, 5.0, 5.0)
+        eth_map = {"1D": {"ema20": 103.0, "ema50": 99.0, "adx14": 22.0, "pct_vs_ema20": 2.9, "atr_pct": 3.0}}
+        eth_sigs = {s["strategy"]: s for s in scan_five_strategies([eth], [], {"ETH": eth_map}, {"ETH": 106.0})}
+        self.assertIn("TREND_EMA_1D", eth_sigs)
+        self.assertEqual(eth_sigs["TREND_EMA_1D"]["confidence"], 89)  # 85 base + 4 preferred boost
+
+        sol = _mk_asset("SOL", "crypto", 104.5, 5.0, 5.0)
+        sol_map = {
+            "1D": {"adx14": 30.0, "ma_alignment": "Bullish Stack", "rsi14": 55.0},
+            "4H": {"adx14": 27.0, "ema20": 104.2, "ema50": 102.0, "s1": 104.3, "vol_ratio": 0.7, "atr_pct": 2.0},
+        }
+        sol_sigs = {s["strategy"]: s for s in scan_five_strategies([sol], [], {"SOL": sol_map}, {"SOL": 104.5})}
+        self.assertIn("PULLBACK", sol_sigs)
+        self.assertEqual(sol_sigs["PULLBACK"]["tactic_preferred"][0], "PULLBACK")
+        sol_short_ok, sol_short_msg = evaluate_symbol_tactic_gate(
+            {"symbol": "SOL", "strategy": "TREND_EMA_1D", "direction": "Short", "timeframe": "1D", "entry": 90.0},
+            {"1D": {"rsi14": 33.0}},
+            category="crypto",
+        )
+        self.assertFalse(sol_short_ok)
+        self.assertIn("RSI 1D=33.0", sol_short_msg)
+
+        # 3. NVDA / JPM block chasing TREND_EMA_1D Short when RSI 1D <= 34.0 while allowing PULLBACK
+        for sym in ("NVDA", "JPM"):
+            ok_trend, msg_trend = evaluate_symbol_tactic_gate(
+                {"symbol": sym, "strategy": "TREND_EMA_1D", "direction": "Short", "timeframe": "1D", "entry": 100.0},
+                {"1D": {"rsi14": 34.0}},
+                category="us_stock",
+            )
+            self.assertFalse(ok_trend)
+            self.assertIn("RSI 1D=34.0", msg_trend)
+            ok_pb, _ = evaluate_symbol_tactic_gate(
+                {"symbol": sym, "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 100.0},
+                {"1D": {"rsi14": 34.0}},
+                category="us_stock",
+            )
+            self.assertTrue(ok_pb)
+
+        # 4. BRK.B blocks Short when price > ema50 1D
+        brk_ok, brk_msg = evaluate_symbol_tactic_gate(
+            {"symbol": "BRK.B", "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 470.0},
+            {"1D": {"ema50": 450.0, "rsi14": 55.0}},
+            category="us_stock",
+        )
+        self.assertFalse(brk_ok)
+        self.assertIn("EMA50", brk_msg)
+
+        # 5. us_stock blocks VCP on "1D" while TSM 4H VCP still passes
+        vcp_1d_ok, vcp_1d_msg = evaluate_symbol_tactic_gate(
+            {"symbol": "TSM", "strategy": "VCP", "direction": "Long", "timeframe": "1D", "entry": 180.0},
+            {"1D": {"atr_pct": 2.5}},
+            category="us_stock",
+        )
+        self.assertFalse(vcp_1d_ok)
+        self.assertIn("VCP 1D", vcp_1d_msg)
+        tsm = _mk_asset("TSM", "us_stock", 106.5, 5.0, 5.0)
+        tsm_map = {
+            "1D": {"atr_pct": 2.5},
+            "4H": {"candles": vcp_candles, "vol_ratio": 2.0, "bb_width_pct": 3.8, "atr_pct": 2.0},
+        }
+        tsm_sigs = [s for s in scan_five_strategies([tsm], [], {"TSM": tsm_map}, {"TSM": 106.5}) if s["strategy"] == "VCP"]
+        self.assertEqual(len(tsm_sigs), 1)
+        self.assertEqual(tsm_sigs[0]["timeframe"], "4H")
+
+    def test_year_end_2026_review_api_telegram_and_auto_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            st = OrdersStore(db_path=Path(tmp) / "yearend.db")
+            o1 = st.create_order({
+                "symbol": "BTC", "timeframe": "1D", "direction": "Long / [DONCHIAN_1D]",
+                "status": "Đang mở", "entry": 90000.0, "sl": 86000.0, "capital_usd": 2500.0, "strategy": "DONCHIAN_1D",
+            })
+            st.update_order(o1["id"], {"status": "Chốt lời", "exit_price": 99000.0, "pnl_usd": 250.0})
+            o2 = st.create_order({
+                "symbol": "ETH", "timeframe": "1D", "direction": "Long / [TREND_EMA_1D]",
+                "status": "Đang mở", "entry": 3000.0, "sl": 2850.0, "capital_usd": 2000.0, "strategy": "TREND_EMA_1D",
+            })
+            st.update_order(o2["id"], {"status": "Chốt lời", "exit_price": 3300.0, "pnl_usd": 200.0})
+            o3 = st.create_order({
+                "symbol": "NVDA", "timeframe": "4H", "direction": "Short / [PULLBACK]",
+                "status": "Đang mở", "entry": 140.0, "sl": 147.0, "capital_usd": 1500.0, "strategy": "PULLBACK",
+            })
+            st.update_order(o3["id"], {"status": "Cắt lỗ", "exit_price": 147.0, "pnl_usd": -75.0})
+
+            with patch("src.web.state.CACHE_PATH", Path(tmp) / "nonexistent_cache.json"):
+                svc = MarketStateService(config=load_config(), orders_store=st, enable_background=False)
+            svc.telegram = MagicMock(spec=TelegramNotifier)
+            svc.telegram.is_configured = True
+            svc.summaries = [
+                AssetSummary(
+                    symbol="BTC", name="Bitcoin", category="crypto", currency="USD",
+                    current_price=95000.0, change_1h_pct=0.2, change_1d_pct=-1.0, score_1m=1.0, score_1w=0.0,
+                    score_1d=-3.0, score_4h=-2.0, score_1h=-1.0, weighted_score=-2.0, rating_5_tier="MILD SHORT",
+                    trigger_1h="", rsi_4h=42.0, rsi_1d=40.0, ema20_4h=96000.0, ema50_4h=97000.0, atr_4h_pct=3.5,
+                    support_near=92000.0, resistance_near=98000.0, suggested_sl_pct=4.0,
+                    suggested_position_usd=2500.0, tp1_price=90000.0, tp2_price=85000.0, alerts="", source_summary="Test",
+                ),
+                AssetSummary(
+                    symbol="ETH", name="Ethereum", category="crypto", currency="USD",
+                    current_price=3200.0, change_1h_pct=0.1, change_1d_pct=-0.5, score_1m=1.0, score_1w=0.0,
+                    score_1d=-2.5, score_4h=-1.5, score_1h=-1.0, weighted_score=-1.8, rating_5_tier="MILD SHORT",
+                    trigger_1h="", rsi_4h=44.0, rsi_1d=42.0, ema20_4h=3250.0, ema50_4h=3300.0, atr_4h_pct=3.8,
+                    support_near=3050.0, resistance_near=3350.0, suggested_sl_pct=4.0,
+                    suggested_position_usd=2000.0, tp1_price=3000.0, tp2_price=2800.0, alerts="", source_summary="Test",
+                ),
+            ]
+            svc.macro_snapshots = {
+                "SP500": {"1D": {"tf_score": 4.0, "atr_pct": 1.1, "ma_alignment": "Bullish Stack"}},
+                "NASDAQ": {"1D": {"tf_score": 3.5, "atr_pct": 1.3, "ma_alignment": "Bullish Stack"}},
+            }
+
+            review = build_year_end_2026_review(
+                st.summarize_performance(),
+                st.list_orders(),
+                svc.summaries,
+                svc.macro_snapshots,
+            )
+            self.assertEqual(review["kpi"]["closed_orders"], 3)
+            self.assertAlmostEqual(review["kpi"]["net_pnl_usd"], 375.0, places=2)
+            self.assertEqual(review["top_winners"][0]["symbol"], "BTC")
+            self.assertEqual(review["top_losers"][0]["symbol"], "NVDA")
+            self.assertTrue(review["regime_2027"]["outlook_title"])
+            self.assertTrue(review["regime_2027"]["recommended_strategies"])
+
+            # /tongket command & /api/review-2026 endpoint
+            html_rev = format_year_end_review_html(review)
+            self.assertIn("TỔNG KẾT GIAO DỊCH NĂM 2026", html_rev)
+            self.assertIn("BTC", html_rev)
+            poller = TelegramBotPoller(TelegramNotifier(bot_token="", chat_id=""), svc.get_bot_state)
+            self.assertIn("TỔNG KẾT GIAO DỊCH NĂM 2026", poller.handle_command("/tongket"))
+            self.assertIn("/tongket", poller.handle_command("/help"))
+
+            app = create_app(service=svc, enable_background=False)
+            client = TestClient(app)
+            r_rev = client.get("/api/review-2026")
+            self.assertEqual(r_rev.status_code, 200)
+            self.assertEqual(r_rev.json()["kpi"]["closed_orders"], 3)
+
+            # Auto-dispatch gate: does not fire before 2026-12-31 23:55; fires once at/after cutoff
+            tz = ZoneInfo("Asia/Bangkok")
+            self.assertFalse(svc.maybe_dispatch_yearend_2026_review(datetime(2026, 12, 31, 23, 54, tzinfo=tz)))
+            svc.telegram.send_message.assert_not_called()
+            self.assertEqual(st.get_settings()["yearend_2026_sent"], "")
+
+            self.assertTrue(svc.maybe_dispatch_yearend_2026_review(datetime(2026, 12, 31, 23, 55, tzinfo=tz)))
+            svc.telegram.send_message.assert_called_once()
+            sent_ts = st.get_settings()["yearend_2026_sent"]
+            self.assertTrue(sent_ts.startswith("2026-12-31 23:55"))
+
+            # Subsequent calls must NOT resend
+            self.assertFalse(svc.maybe_dispatch_yearend_2026_review(datetime(2027, 1, 1, 0, 5, tzinfo=tz)))
+            svc.telegram.send_message.assert_called_once()
+
+            # Verify yearend_2026_sent survives export/restore
+            exported = st.export_state()
+            self.assertEqual(exported["settings"]["yearend_2026_sent"], sent_ts)
+            st_restored = OrdersStore(db_path=Path(tmp) / "restored.db")
+            st_restored.restore_state(exported["orders"], settings=exported["settings"], only_if_empty=True)
+            self.assertEqual(st_restored.get_settings()["yearend_2026_sent"], sent_ts)
 
 
 if __name__ == "__main__":

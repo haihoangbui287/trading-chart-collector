@@ -39,6 +39,7 @@ from src.telegram.bot import (
     TelegramNotifier,
     build_order_alert_keyboard,
     format_summary_html,
+    format_year_end_review_html,
 )
 from src.utils.http import build_session
 from src.web.bot_strategy import (
@@ -46,12 +47,15 @@ from src.web.bot_strategy import (
     PORTFOLIO_ALLOCATION_10K,
     assess_portfolio_context,
     build_bot_insight,
+    build_year_end_2026_review,
     describe_timeframe_note,
     evaluate_asset_filters,
     evaluate_open_soft_sl,
     evaluate_open_trend_trailing,
     evaluate_pending_trailing,
+    evaluate_symbol_tactic_gate,
     get_max_portfolio_heat_usd,
+    get_symbol_strategy_profile,
     scan_five_strategies,
 )
 from src.web.orders_store import OrdersStore
@@ -455,6 +459,7 @@ class MarketStateService:
             self._process_auto_trades()
             self._evaluate_auto_signals()
             self._evaluate_and_dispatch_alerts()
+            self.maybe_dispatch_yearend_2026_review()
             self.mark_sheet_dirty()
             logger.info("Web full refresh complete (%d/%d assets, %d errors)", len(summaries), len(self.config.assets), len(errors))
             gc.collect()
@@ -891,6 +896,16 @@ class MarketStateService:
                 dir_key = "LONG" if is_long else "SHORT"
                 if sym in CORRELATED_CRYPTO_BASKET and dir_key in corr_dirs:
                     continue
+                s_cat = summ_map[sym].category if sym in summ_map else "us_stock"
+                tactic_ok, tactic_reason = evaluate_symbol_tactic_gate(
+                    sig,
+                    tf_maps.get(sym) or {},
+                    category=s_cat,
+                    enforce_soft_blocks=True,
+                )
+                if not tactic_ok:
+                    logger.info("Skipping %s [%s] by tactic gate: %s", sym, st_code, tactic_reason)
+                    continue
                 flt = evaluate_asset_filters(sym, tf_maps.get(sym), deriv_by_sym.get(sym), summ_map.get(sym), short_by_sym.get(sym))
                 if st_code not in {"SFP", "MEAN_REV", "ORDERFLOW"} and ((not is_long and flt.block_short) or (is_long and flt.block_long_chase)):
                     continue
@@ -903,6 +918,7 @@ class MarketStateService:
                     continue
                 dec = 0 if sym == "FPT" else 2
                 tf_note = sig.get("timeframe_note") or describe_timeframe_note(sig.get("timeframe", "4H"))
+                tactic_txt = str(sig.get("tactic_note") or get_symbol_strategy_profile(sym, s_cat).get("note") or "")
                 tp1_lbl = (
                     "TP1=1.5R (50%+BE), TP2=5R+ Trailing"
                     if st_code in {"TREND_EMA_1D", "DONCHIAN_1D"}
@@ -922,6 +938,7 @@ class MarketStateService:
                         "note": (
                             f"[{st_code} | Khung sử dụng: {tf_note} | Risk ${sig_risk:.0f}/$10k] {sig['label']} | "
                             f"{sig['reason']} | SL {sig['sl_pct']:.1f}% (>=1.8x ATR), {tp1_lbl}"
+                            + (f" | [Chiến thuật mã: {tactic_txt}]" if tactic_txt else "")
                         ),
                         "is_auto": True,
                         "strategy": st_code,
@@ -1046,6 +1063,41 @@ class MarketStateService:
                 logger.debug("Fast price loop error: %s", exc)
             self._stop_event.wait(self.fast_interval_sec)
 
+    def get_year_end_review(self) -> dict[str, Any]:
+        with self._lock:
+            perf = self.orders_store.summarize_performance()
+            all_orders = self.orders_store.list_orders()
+            summaries = list(self.summaries)
+            macro_snaps = dict(self.macro_snapshots)
+        return build_year_end_2026_review(
+            perf=perf,
+            all_orders=all_orders,
+            summaries=summaries,
+            macro_snapshots=macro_snaps,
+            tz_name=self.config.timezone,
+        )
+
+    def maybe_dispatch_yearend_2026_review(self, now_override: datetime | None = None) -> bool:
+        tz = ZoneInfo(self.config.timezone)
+        if now_override is not None:
+            now = now_override.replace(tzinfo=tz) if now_override.tzinfo is None else now_override.astimezone(tz)
+        else:
+            now = datetime.now(tz)
+        cutoff = datetime(2026, 12, 31, 23, 55, tzinfo=tz)
+        settings = self.orders_store.get_settings()
+        if now < cutoff or settings.get("yearend_2026_sent") or not self.telegram.is_configured:
+            return False
+        try:
+            review = self.get_year_end_review()
+            msg = format_year_end_review_html(review)
+            self.telegram.send_message(msg)
+            self.orders_store.update_settings({"yearend_2026_sent": now.strftime("%Y-%m-%d %H:%M:%S")})
+            self.mark_sheet_dirty()
+            return True
+        except Exception as exc:
+            logger.warning("Failed dispatching 2026 year-end review to Telegram: %s", exc)
+            return False
+
     def get_bot_state(self) -> dict[str, Any]:
         with self._lock:
             active_orders = self.orders_store.evaluate_active(dict(self.live_prices))
@@ -1059,6 +1111,7 @@ class MarketStateService:
                 "asset_snapshots": dict(self.asset_snapshots),
                 "bot_insight": self._compute_bot_insight_locked(),
                 "performance": asdict(self.orders_store.summarize_performance()),
+                "year_end_review": self.get_year_end_review(),
             }
 
     def get_snapshot_payload(self) -> dict[str, Any]:

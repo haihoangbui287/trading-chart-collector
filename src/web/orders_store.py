@@ -181,6 +181,7 @@ class OrdersStore:
                 "auto_trail_pending": os.getenv("BOT_AUTO_TRAIL", "1"),
                 "auto_soft_sl": os.getenv("BOT_AUTO_SOFT_SL", "1"),
                 "circuit_breaker_reset_at": "",
+                "yearend_2026_sent": "",
                 "max_open_positions": os.getenv("BOT_MAX_POSITIONS", "10"),
             }
             for k, v in defaults.items():
@@ -199,6 +200,7 @@ class OrdersStore:
             "auto_trail_pending": raw.get("auto_trail_pending", "1") == "1",
             "auto_soft_sl": raw.get("auto_soft_sl", "1") == "1",
             "circuit_breaker_reset_at": str(raw.get("circuit_breaker_reset_at", "") or ""),
+            "yearend_2026_sent": str(raw.get("yearend_2026_sent", "") or ""),
             "max_open_positions": int(raw.get("max_open_positions", "10")),
         }
 
@@ -217,11 +219,12 @@ class OrdersStore:
                         "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
                         (bool_key, "1" if bool(updates[bool_key]) else "0"),
                     )
-            if "circuit_breaker_reset_at" in updates:
-                conn.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('circuit_breaker_reset_at', ?)",
-                    (str(updates["circuit_breaker_reset_at"] or ""),),
-                )
+            for str_key in ("circuit_breaker_reset_at", "yearend_2026_sent"):
+                if str_key in updates:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+                        (str_key, str(updates[str_key] or "")),
+                    )
             if "max_open_positions" in updates:
                 val = max(1, min(15, int(updates["max_open_positions"])))
                 conn.execute(
@@ -1456,6 +1459,7 @@ class OrdersStore:
                     "auto_trail_pending",
                     "auto_soft_sl",
                     "circuit_breaker_reset_at",
+                    "yearend_2026_sent",
                     "max_open_positions",
                 }
                 for k, v in settings.items():
