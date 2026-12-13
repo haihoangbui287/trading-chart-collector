@@ -452,6 +452,45 @@ function handleSyncBotState_(ss, payload) {
   }
 
   statsRows.push(padRow([]));
+  const tfHeaderRowIdx = statsRows.length + 1;
+  statsRows.push(
+    padRow([
+      "Khung TG",
+      "Phân bổ theo Khung thời gian (Ghi chú)",
+      "Tổng lệnh",
+      "Đang mở",
+      "Chờ khớp",
+      "Đã đóng",
+      "Thắng",
+      "Thua",
+      "Win Rate (%)",
+      "Profit Factor",
+      "Expectancy ($)",
+      "PnL ròng ($)",
+    ])
+  );
+  const byTimeframe = Array.isArray(perf.by_timeframe) ? perf.by_timeframe : [];
+  for (let i = 0; i < byTimeframe.length; i++) {
+    const tr = byTimeframe[i];
+    statsRows.push(
+      padRow([
+        String(tr.timeframe_group || ""),
+        String(tr.label || ""),
+        toCellNum_(tr.total_orders || 0),
+        toCellNum_(tr.open_orders || 0),
+        toCellNum_(tr.pending_orders || 0),
+        toCellNum_(tr.closed_orders || 0),
+        toCellNum_(tr.wins || 0),
+        toCellNum_(tr.losses || 0),
+        toCellNum_(tr.win_rate_pct || 0),
+        toCellNum_(tr.profit_factor || 0),
+        toCellNum_(tr.expectancy_usd || 0),
+        toCellNum_(tr.net_pnl_usd || 0),
+      ])
+    );
+  }
+
+  statsRows.push(padRow([]));
   const symHeaderRowIdx = statsRows.length + 1;
   statsRows.push(padRow(["HIỆU SUẤT THEO MÃ", "Đã đóng", "Thắng", "Thua", "Win Rate (%)", "PnL ròng ($)"]));
   const byAsset = Array.isArray(perf.by_asset) ? perf.by_asset : [];
@@ -511,6 +550,7 @@ function handleSyncBotState_(ss, payload) {
   statsSheet.getRange(1, 1, 1, sCols).setFontWeight("bold").setBackground("#FFF8E1");
   styleHeaderRow_(statsSheet, 2, 9, "#37474F");
   styleHeaderRow_(statsSheet, stratHeaderRowIdx, sCols, "#1C293D");
+  styleHeaderRow_(statsSheet, tfHeaderRowIdx, 12, "#263238");
   styleHeaderRow_(statsSheet, symHeaderRowIdx, 6, "#263238");
   styleHeaderRow_(statsSheet, evHeaderRowIdx, 8, "#263238");
   styleHeaderRow_(statsSheet, setHeaderRowIdx, 2, "#263238");

@@ -251,6 +251,30 @@
           </div>
         </div>
 
+        <div class="sub-block">
+          <div class="journal-toolbar">
+            <h3>Phân bổ hiệu suất theo Khung thời gian sử dụng (Không phải phương thức)</h3>
+            <span class="badge badge-neutral">Khung ngắn 15p-1H · 4H · Ngày · Tuần · Tháng</span>
+          </div>
+          <div class="table-wrap">
+            <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th>Khung thời gian ghi chú</th>
+                  <th class="num">Tổng</th>
+                  <th class="num">Mở / Chờ</th>
+                  <th class="num">Đóng (W-L)</th>
+                  <th>Win Rate</th>
+                  <th class="num">PF</th>
+                  <th class="num">Expectancy</th>
+                  <th class="num">PnL ròng ($)</th>
+                </tr>
+              </thead>
+              <tbody id="timeframe-stats-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="journal-toolbar">
           <div>
             <h3>Toàn bộ nhật ký lệnh (Đồng bộ tự động Google Sheet)</h3>
@@ -361,15 +385,7 @@
           </label>
           <label class="switch-row">
             <input type="checkbox" id="chk-auto-five-strategies" checked />
-            <span>Bot 5 phương thức (SFP, Pullback, VCP, MeanRev, Orderflow)</span>
-          </label>
-          <label class="switch-row">
-            <input type="checkbox" id="chk-auto-signal" />
-            <span>Bot mở kèo Đa khung 4H (30% Scout / 70% EMA7)</span>
-          </label>
-          <label class="switch-row">
-            <input type="checkbox" id="chk-auto-short" />
-            <span>Bot mở kèo Khung ngắn 15p-1H ($50, SL &ge; 1.5x ATR)</span>
+            <span>Bot 5 phương thức (Quét khung ngắn, 4H, Ngày, Tuần, Tháng)</span>
           </label>
         </div>
         <div class="bot-brain-box" id="bot-brain-box"></div>
@@ -433,13 +449,16 @@
           </select>
         </label>
         <label>
-          <span>Khung thời gian</span>
+          <span>Khung thời gian (Ghi chú)</span>
           <select id="f-timeframe">
-            <option value="4H">4H</option>
-            <option value="1H">1H</option>
-            <option value="1H (15p-30p)">1H (15p-30p)</option>
-            <option value="15M">15M</option>
-            <option value="1D">1D</option>
+            <option value="15M">Khung ngắn · 15M (15 phút)</option>
+            <option value="30M">Khung ngắn · 30M (30 phút)</option>
+            <option value="1H">Khung ngắn · 1H (1 giờ)</option>
+            <option value="1H (15p-30p)">Khung ngắn · 15p-30p-1H</option>
+            <option value="4H" selected>Khung 4H (4 giờ)</option>
+            <option value="1D">Khung Ngày (1D)</option>
+            <option value="1W">Khung Tuần (1W)</option>
+            <option value="1M">Khung Tháng (1M)</option>
           </select>
         </label>
         <label>
@@ -447,16 +466,14 @@
           <input type="text" id="f-direction" value="Short / Limit EMA20" required />
         </label>
         <label>
-          <span>Nhãn chiến lược</span>
+          <span>Phương thức giao dịch (5 PP)</span>
           <select id="f-strategy">
             <option value="SFP">1. Quét thanh khoản (SFP)</option>
             <option value="PULLBACK">2. Trend Pullback hợp lưu</option>
             <option value="VCP">3. Nén biến động (VCP/Squeeze)</option>
             <option value="MEAN_REV">4. Mean Reversion + Phân kỳ</option>
             <option value="ORDERFLOW">5. Phái sinh quá tải (Orderflow)</option>
-            <option value="MULTI_TF_4H">Đa khung 4H (EMA7)</option>
-            <option value="SHORT_15M_1H">Khung ngắn 15p-1H</option>
-            <option value="MANUAL" selected>Thủ công / Khác</option>
+            <option value="MANUAL" selected>Thủ công / Ghi chú khác</option>
           </select>
         </label>
         <label>
@@ -507,6 +524,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261213a"></script>
+  <script src="/static/app.js?v=20261213b"></script>
 </body>
 </html>

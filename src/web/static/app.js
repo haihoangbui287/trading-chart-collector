@@ -509,13 +509,40 @@ function strategyBadgeHtml(code) {
     VCP: ["VCP · Nén nổ", "strat-vcp"],
     MEAN_REV: ["MeanRev · Phân kỳ", "strat-mean_rev"],
     ORDERFLOW: ["Orderflow · Phái sinh", "strat-orderflow"],
-    MULTI_TF_4H: ["Đa khung 4H", "strat-multi_tf_4h"],
-    SHORT_15M_1H: ["Khung ngắn 15p-1H", "strat-short_15m_1h"],
+    MULTI_TF_4H: ["Lệnh cũ (Chưa gắn 5PP)", "strat-manual"],
+    SHORT_15M_1H: ["Lệnh cũ (Chưa gắn 5PP)", "strat-manual"],
     MANUAL: ["Thủ công", "strat-manual"],
   };
   const key = String(code || "MANUAL").toUpperCase();
   const [label, cls] = map[key] || [key, "strat-manual"];
   return `<span class="strat-badge ${cls}">${escapeHtml(label)}</span>`;
+}
+
+function normalizeTimeframeGroupClient(tf) {
+  const raw = String(tf || "").trim().toUpperCase();
+  if (!raw) return "4H";
+  if (raw.includes("15M") || raw.includes("30M") || raw.includes("15P") || raw.includes("30P") || raw.includes("1H") || raw === "SHORT" || raw.includes("NGẮN") || raw.includes("NGAN")) {
+    return "SHORT";
+  }
+  if (raw.includes("4H")) return "4H";
+  if (raw.includes("1D") || raw === "D" || raw.includes("NGÀY") || raw.includes("DAY")) return "1D";
+  if (raw.includes("1W") || raw === "W" || raw.includes("TUẦN") || raw.includes("WEEK")) return "1W";
+  if (raw === "1M" || raw.includes("THÁNG") || raw.includes("MONTH")) return "1M";
+  return "4H";
+}
+
+function formatTimeframeNoteClient(tf) {
+  const raw = String(tf || "").trim();
+  const up = raw.toUpperCase();
+  if (up === "15M") return "Khung ngắn · 15M";
+  if (up === "30M") return "Khung ngắn · 30M";
+  if (up === "1H") return "Khung ngắn · 1H";
+  if (up.includes("15P") || up.includes("30P") || up === "SHORT") return "Khung ngắn · 15p-1H";
+  if (up === "4H") return "Khung 4H";
+  if (up === "1D") return "Khung Ngày (1D)";
+  if (up === "1W") return "Khung Tuần (1W)";
+  if (up === "1M") return "Khung Tháng (1M)";
+  return raw || "Khung 4H";
 }
 
 function renderOrdersAndHeat() {
@@ -623,7 +650,7 @@ function renderOrdersAndHeat() {
         return `
           <div class="order-item ${alertCls}">
             <div class="order-top">
-              <strong>${escapeHtml(o.symbol)} <span class="muted">(${escapeHtml(o.timeframe)})</span></strong>
+              <strong>${escapeHtml(o.symbol)} <span class="muted">(${escapeHtml(formatTimeframeNoteClient(o.timeframe))})</span></strong>
               <div>
                 <span class="badge ${o.status === "Đang mở" ? "badge-accent" : "badge-amber"}">${escapeHtml(o.status)}</span>
                 ${o.tp1_hit ? `<span class="badge badge-bull" style="margin-left:4px" title="Đã chốt 50% TP1 và dời SL về Hòa vốn">✓ TP1 50% · BE</span>` : ""}
@@ -681,8 +708,8 @@ function renderOrdersAndHeat() {
       : "";
     const five = bi.five_strategy_signals || [];
     const fiveHtml = five.length
-      ? `<div class="brain-row"><strong>Tín hiệu 5 cách thức (${five.length}):</strong><div>${five.slice(0, 4).map((s) => `${strategyBadgeHtml(s.strategy)} <span class="mono">${escapeHtml(s.symbol)} ${escapeHtml(s.direction)}</span>`).join(" ")}</div></div>`
-      : `<div class="brain-row muted">5 phương thức: Đang quét 40 mã (SL ≥ 1.8x ATR, TP1 1R)...</div>`;
+      ? `<div class="brain-row"><strong>Tín hiệu 5 phương thức (${five.length}):</strong><div>${five.slice(0, 4).map((s) => `${strategyBadgeHtml(s.strategy)} <span class="mono">${escapeHtml(s.symbol)} ${escapeHtml(s.direction)} <span class="muted">[${escapeHtml(s.timeframe_note || formatTimeframeNoteClient(s.timeframe))}]</span></span>`).join(" ")}</div></div>`
+      : `<div class="brain-row muted">5 phương thức: Đang quét khung ngắn, 4H, Ngày, Tuần, Tháng...</div>`;
 
     brainEl.innerHTML = `
       <div class="brain-badges">
@@ -711,6 +738,8 @@ function renderJournalTab(evaluatedActive) {
   const activeById = {};
   const liveUnbankedByStrat = {};
   const liveTotalByStrat = {};
+  const liveUnbankedByTf = {};
+  const liveTotalByTf = {};
   let totalOpenPnl = 0;
   let unbankedFloatingPnl = 0;
   for (const a of activeList) {
@@ -724,6 +753,9 @@ function renderJournalTab(evaluatedActive) {
       const stKey = String(a.strategy || "MANUAL").toUpperCase();
       liveTotalByStrat[stKey] = (liveTotalByStrat[stKey] || 0) + val;
       liveUnbankedByStrat[stKey] = (liveUnbankedByStrat[stKey] || 0) + runnerVal;
+      const tfKey = String(a.timeframe_group || normalizeTimeframeGroupClient(a.timeframe)).toUpperCase();
+      liveTotalByTf[tfKey] = (liveTotalByTf[tfKey] || 0) + val;
+      liveUnbankedByTf[tfKey] = (liveUnbankedByTf[tfKey] || 0) + runnerVal;
     }
   }
 
@@ -798,6 +830,47 @@ function renderJournalTab(evaluatedActive) {
       : `<tr><td colspan="9" class="empty-cell">Chưa có thống kê phương thức.</td></tr>`;
   }
 
+  // Render Timeframe Breakdown Table (Parameter/Note, NOT a method)
+  const tfRows = p.by_timeframe || [];
+  const tfBody = $("timeframe-stats-tbody");
+  if (tfBody) {
+    tfBody.innerHTML = tfRows.length
+      ? tfRows
+          .map((r) => {
+            const wrCls = r.win_rate_pct >= 60 ? "" : r.win_rate_pct >= 40 ? "mid" : "low";
+            const tfCode = String(r.timeframe_group || "").toUpperCase();
+            const liveTotalTf = liveTotalByTf[tfCode];
+            const liveRunnerTf = liveUnbankedByTf[tfCode];
+            const hasLiveTf = r.open_orders > 0 && liveTotalTf !== undefined;
+            const realizedPnl = Number(r.net_pnl_usd || 0);
+            let pnlCellHtml = `<span class="${clsSign(realizedPnl)}"><strong>${fmtSignedUsd(realizedPnl)}</strong></span>`;
+            if (hasLiveTf && r.closed_orders === 0) {
+              pnlCellHtml = `<span class="${clsSign(liveTotalTf)}"><strong>${fmtSignedUsd(liveTotalTf)}</strong></span><span class="pnl-live-tag">Live</span>`;
+            } else if (hasLiveTf && liveRunnerTf !== undefined) {
+              pnlCellHtml = `<div class="stack-cell"><strong class="${clsSign(realizedPnl)}">${fmtSignedUsd(realizedPnl)}</strong><small class="${clsSign(liveRunnerTf)}">${fmtSignedUsd(liveRunnerTf)} <span class="pnl-live-tag">Live</span></small></div>`;
+            }
+            return `
+              <tr>
+                <td><span class="badge badge-neutral">${escapeHtml(r.label)}</span></td>
+                <td class="num mono">${r.total_orders}</td>
+                <td class="num mono muted">${r.open_orders} / ${r.pending_orders}</td>
+                <td class="num mono">${r.closed_orders} (${r.wins}W-${r.losses}L)</td>
+                <td>
+                  <div class="wr-viz">
+                    <div class="wr-track"><div class="wr-fill ${wrCls}" style="width:${Math.min(100, r.win_rate_pct || 0).toFixed(0)}%"></div></div>
+                    <strong class="mono">${fmtNum(r.win_rate_pct, 1)}%</strong>
+                  </div>
+                </td>
+                <td class="num mono">${fmtNum(r.profit_factor, 2)}</td>
+                <td class="num mono ${clsSign(r.expectancy_usd)}">${fmtSignedUsd(r.expectancy_usd || 0)}</td>
+                <td class="num mono">${pnlCellHtml}</td>
+              </tr>
+            `;
+          })
+          .join("")
+      : `<tr><td colspan="8" class="empty-cell">Chưa có thống kê theo khung thời gian.</td></tr>`;
+  }
+
   const syncBadge = $("sheet-sync-badge");
   if (syncBadge) {
     const ss = snap.sheet_sync || {};
@@ -864,7 +937,7 @@ function renderJournalTab(evaluatedActive) {
         <td class="mono muted">${escapeHtml(o.order_time)}</td>
         <td><strong>${escapeHtml(o.symbol)}</strong></td>
         <td>${strategyBadgeHtml(o.strategy)}</td>
-        <td class="mono">${escapeHtml(o.timeframe)}</td>
+        <td class="mono" title="${escapeHtml(o.note || "")}">${escapeHtml(formatTimeframeNoteClient(o.timeframe))}</td>
         <td>${escapeHtml(o.direction)}</td>
         <td><span class="badge ${o.status === "Đang mở" ? "badge-accent" : o.status === "Chốt lời" ? "badge-bull" : o.status === "Cắt lỗ" ? "badge-bear" : "badge-neutral"}">${escapeHtml(o.status)}</span>${tp1BadgeHtml}</td>
         <td class="num mono">${fmtPrice(o.entry, o.symbol)}</td>
@@ -925,14 +998,14 @@ function renderJournalTab(evaluatedActive) {
 
   // Sync Auto-Trade toggle checkboxes
   if (snap.settings) {
-    $("chk-auto-execute").checked = Boolean(snap.settings.auto_execute);
-    $("chk-auto-soft-sl").checked = Boolean(snap.settings.auto_soft_sl ?? true);
-    $("chk-auto-trail").checked = Boolean(snap.settings.auto_trail_pending ?? true);
+    if ($("chk-auto-execute")) $("chk-auto-execute").checked = Boolean(snap.settings.auto_execute);
+    if ($("chk-auto-soft-sl")) $("chk-auto-soft-sl").checked = Boolean(snap.settings.auto_soft_sl ?? true);
+    if ($("chk-auto-trail")) $("chk-auto-trail").checked = Boolean(snap.settings.auto_trail_pending ?? true);
     if ($("chk-auto-five-strategies")) {
       $("chk-auto-five-strategies").checked = Boolean(snap.settings.auto_five_strategies ?? true);
     }
-    $("chk-auto-signal").checked = Boolean(snap.settings.auto_signal_bot);
-    $("chk-auto-short").checked = Boolean(snap.settings.auto_short_bot);
+    if ($("chk-auto-signal")) $("chk-auto-signal").checked = Boolean(snap.settings.auto_signal_bot);
+    if ($("chk-auto-short")) $("chk-auto-short").checked = Boolean(snap.settings.auto_short_bot);
   }
 }
 
@@ -1459,9 +1532,17 @@ function openEditOrderModal(orderId) {
   $("modal-title").textContent = `Cập nhật lệnh #${o.id} (${o.symbol})`;
   $("f-id").value = o.id;
   $("f-symbol").value = o.symbol;
-  $("f-timeframe").value = o.timeframe || "4H";
+  const tfSel = $("f-timeframe");
+  if (tfSel) {
+    const tfVal = o.timeframe || "4H";
+    tfSel.value = Array.from(tfSel.options).some((opt) => opt.value === tfVal) ? tfVal : "4H";
+  }
   $("f-direction").value = o.direction || "";
-  if ($("f-strategy")) $("f-strategy").value = o.strategy || "MANUAL";
+  if ($("f-strategy")) {
+    const stSel = $("f-strategy");
+    const stVal = String(o.strategy || "MANUAL").toUpperCase();
+    stSel.value = Array.from(stSel.options).some((opt) => opt.value === stVal) ? stVal : "MANUAL";
+  }
   $("f-status").value = o.status || "Đang mở";
   $("f-entry").value = o.entry ?? "";
   $("f-sl").value = o.sl ?? "";
@@ -1706,13 +1787,17 @@ if ($("chk-auto-five-strategies")) {
   });
 }
 
-$("chk-auto-signal").addEventListener("change", (ev) => {
-  saveAutoSetting({ auto_signal_bot: ev.target.checked });
-});
+if ($("chk-auto-signal")) {
+  $("chk-auto-signal").addEventListener("change", (ev) => {
+    saveAutoSetting({ auto_signal_bot: ev.target.checked });
+  });
+}
 
-$("chk-auto-short").addEventListener("change", (ev) => {
-  saveAutoSetting({ auto_short_bot: ev.target.checked });
-});
+if ($("chk-auto-short")) {
+  $("chk-auto-short").addEventListener("change", (ev) => {
+    saveAutoSetting({ auto_short_bot: ev.target.checked });
+  });
+}
 $("btn-close-modal").addEventListener("click", () => $("order-modal").close());
 $("btn-cancel-modal").addEventListener("click", () => $("order-modal").close());
 $("order-form").addEventListener("submit", saveOrderForm);

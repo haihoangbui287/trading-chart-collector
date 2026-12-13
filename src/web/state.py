@@ -43,13 +43,11 @@ from src.web.bot_strategy import (
     CORRELATED_CRYPTO_BASKET,
     assess_portfolio_context,
     build_bot_insight,
-    compute_4h_bot_levels,
-    compute_short_tf_levels,
+    describe_timeframe_note,
     evaluate_asset_filters,
     evaluate_open_soft_sl,
     evaluate_pending_trailing,
     get_max_portfolio_heat_usd,
-    pick_4h_entry_plan,
     scan_five_strategies,
 )
 from src.web.orders_store import OrdersStore
@@ -719,10 +717,10 @@ class MarketStateService:
 
     def _evaluate_auto_signals_locked(self) -> list[dict[str, Any]]:
         settings = self.orders_store.get_settings()
-        run_4h = bool(settings.get("auto_signal_bot", False))
-        run_short = bool(settings.get("auto_short_bot", False))
+        # Only the 5 core trading methods execute auto-orders across timeframes
+        # (15M/30M/1H short, 4H, 1D, 1W, 1M). Timeframes are parameters/notes, not methods.
         run_five = bool(settings.get("auto_five_strategies", True))
-        if not run_4h and not run_short and not run_five:
+        if not run_five:
             return []
 
         fresh_ok, stale_reason = self._is_data_fresh_for_auto_trade(max_age_min=30.0)
@@ -793,6 +791,7 @@ class MarketStateService:
                     logger.info("Skipping %s [%s] entry %.4f due to >1.5%% deviation from live %.4f", sym, st_code, float(sig["entry"]), live_p)
                     continue
                 dec = 0 if sym == "FPT" else 2
+                tf_note = sig.get("timeframe_note") or describe_timeframe_note(sig.get("timeframe", "4H"))
                 order = self.orders_store.create_order(
                     {
                         "symbol": sym,
@@ -804,7 +803,10 @@ class MarketStateService:
                         "tp1": sig["tp1"],
                         "tp2": sig["tp2"],
                         "capital_usd": sig["capital_usd"],
-                        "note": f"[{st_code}] {sig['label']} | {sig['reason']} | SL {sig['sl_pct']:.1f}% (>=1.8x ATR), TP1=1.0R (50%+BE)",
+                        "note": (
+                            f"[{st_code} | Khung sử dụng: {tf_note}] {sig['label']} | "
+                            f"{sig['reason']} | SL {sig['sl_pct']:.1f}% (>=1.8x ATR), TP1=1.0R (50%+BE)"
+                        ),
                         "is_auto": True,
                         "strategy": st_code,
                     }
@@ -816,7 +818,7 @@ class MarketStateService:
                     price=sig["entry"],
                     pnl_usd=None,
                     detail=(
-                        f"[{st_code}] {sig['direction']} @ {sig['entry']:.{dec}f} | "
+                        f"[{st_code} · {tf_note}] {sig['direction']} @ {sig['entry']:.{dec}f} | "
                         f"SL {sig['sl']:.{dec}f} ({sig['sl_pct']:.1f}%) | TP1(1R) {sig['tp1']:.{dec}f} | {sig['reason']}"
                     ),
                 )
@@ -828,217 +830,8 @@ class MarketStateService:
                     corr_dirs.add(dir_key)
                 open_risk += strat_risk
 
-        # 1. Multi-TF 4H Primary Calls (30% Scout / 70% Limit EMA7 4H or 100% Limit + $100/$50 Scaling)
-        if run_4h:
-            ranked = sorted(summaries_copy, key=lambda s: abs(s.weighted_score), reverse=True)
-            for s in ranked:
-                if len(active_syms) >= max_pos:
-                    break
-                if s.symbol in active_syms or s.currency != "USD":
-                    continue
-                if abs(s.weighted_score) < 5.5:
-                    continue
-                is_long = s.weighted_score > 0
-                dir_key = "LONG" if is_long else "SHORT"
-                if s.symbol in CORRELATED_CRYPTO_BASKET and dir_key in corr_dirs:
-                    continue
-
-                flt = evaluate_asset_filters(
-                    s.symbol, tf_maps.get(s.symbol), deriv_by_sym.get(s.symbol), s, short_by_sym.get(s.symbol)
-                )
-                if (not is_long and flt.block_short) or (is_long and flt.block_long_chase):
-                    continue
-                short_s = short_by_sym.get(s.symbol)
-                if short_s and (s.weighted_score * short_s.short_weighted_score < 0):
-                    continue
-
-                risk_usd = gov.effective_4h_risk_usd
-                if open_risk + risk_usd > gov.max_heat_usd:
-                    continue
-                price = float(prices_copy.get(s.symbol) or s.current_price or 0.0)
-                if price <= 0:
-                    continue
-
-                mode, entry1, entry2, entry_text = pick_4h_entry_plan(s, tf_maps.get(s.symbol), price, is_long, flt)
-                dec = 0 if s.currency == "VND" else 2
-                ref_note = f"[Auto-Bot 4H | Risk ${risk_usd:.0f} ({gov.downscale_reason}) | Điểm {s.weighted_score:+.1f}]"
-
-                if mode == "LIMIT_100" or entry2 is None:
-                    sl_pct, sl_p, tp1, tp2, cap = compute_4h_bot_levels(entry1, is_long, s.atr_4h_pct, risk_usd, dec)
-                    order = self.orders_store.create_order(
-                        {
-                            "symbol": s.symbol,
-                            "timeframe": "4H",
-                            "direction": f"{'Long' if is_long else 'Short'} / Limit EMA7 4H",
-                            "status": "Chờ khớp",
-                            "entry": entry1,
-                            "sl": sl_p,
-                            "tp1": tp1,
-                            "tp2": tp2,
-                            "capital_usd": cap,
-                            "note": f"{ref_note} {entry_text}",
-                            "is_auto": True,
-                            "strategy": "MULTI_TF_4H",
-                        }
-                    )
-                    ev = self.orders_store.record_execution_event(
-                        order_id=int(order["id"]),
-                        symbol=s.symbol,
-                        event_type="AUTO_SIGNAL_OPEN",
-                        price=entry1,
-                        pnl_usd=None,
-                        detail=f"Chờ {entry_text} | SL {sl_p:.{dec}f} ({sl_pct:.1f}%) | TP1 {tp1:.{dec}f} | Vốn ${cap:,.0f}",
-                    )
-                    created_events.append(ev)
-                    self._notify_execution_event(ev)
-                else:
-                    # 30% Scout (Open) + 70% Limit EMA7 4H (Pending)
-                    r30 = round(risk_usd * 0.30, 2)
-                    r70 = round(risk_usd * 0.70, 2)
-                    sl1_pct, sl1_p, tp1_1, tp2_1, cap1 = compute_4h_bot_levels(entry1, is_long, s.atr_4h_pct, r30, dec)
-                    o1 = self.orders_store.create_order(
-                        {
-                            "symbol": s.symbol,
-                            "timeframe": "4H",
-                            "direction": f"{'Long' if is_long else 'Short'} / 30% Scout",
-                            "status": "Đang mở",
-                            "entry": entry1,
-                            "sl": sl1_p,
-                            "tp1": tp1_1,
-                            "tp2": tp2_1,
-                            "capital_usd": cap1,
-                            "note": f"{ref_note} 30% Scout ({s.rating_5_tier})",
-                            "is_auto": True,
-                            "strategy": "MULTI_TF_4H",
-                        }
-                    )
-                    ev1 = self.orders_store.record_execution_event(
-                        order_id=int(o1["id"]),
-                        symbol=s.symbol,
-                        event_type="AUTO_SIGNAL_OPEN",
-                        price=entry1,
-                        pnl_usd=None,
-                        detail=f"Mở 30% Scout {'Long' if is_long else 'Short'} @ {entry1:.{dec}f} | SL {sl1_p:.{dec}f} | Vốn ${cap1:,.0f}",
-                    )
-                    created_events.append(ev1)
-                    self._notify_execution_event(ev1)
-
-                    sl2_pct, sl2_p, tp1_2, tp2_2, cap2 = compute_4h_bot_levels(entry2, is_long, s.atr_4h_pct, r70, dec)
-                    o2 = self.orders_store.create_order(
-                        {
-                            "symbol": s.symbol,
-                            "timeframe": "4H",
-                            "direction": f"{'Long' if is_long else 'Short'} / 70% Limit EMA7 4H",
-                            "status": "Chờ khớp",
-                            "entry": entry2,
-                            "sl": sl2_p,
-                            "tp1": tp1_2,
-                            "tp2": tp2_2,
-                            "capital_usd": cap2,
-                            "note": f"{ref_note} 70% Limit đón hồi EMA7 4H",
-                            "is_auto": True,
-                            "strategy": "MULTI_TF_4H",
-                        }
-                    )
-                    ev2 = self.orders_store.record_execution_event(
-                        order_id=int(o2["id"]),
-                        symbol=s.symbol,
-                        event_type="AUTO_SIGNAL_OPEN",
-                        price=entry2,
-                        pnl_usd=None,
-                        detail=f"Đặt chờ 70% Limit EMA7 4H @ {entry2:.{dec}f} | SL {sl2_p:.{dec}f} | Vốn ${cap2:,.0f}",
-                    )
-                    created_events.append(ev2)
-                    self._notify_execution_event(ev2)
-                    open_risk += r30
-
-                active_syms.add(s.symbol)
-                if s.symbol in CORRELATED_CRYPTO_BASKET:
-                    corr_dirs.add(dir_key)
-
-        # 2. Short-Timeframe 15p-30p-1H Auto-Bot ($50/trade, SL >= 1.5x ATR 1H, Absorption/Rejection guards)
-        if run_short:
-            summ_map = {s.symbol: s for s in summaries_copy}
-            short_ranked = sorted(self.short_summaries, key=lambda ss: abs(ss.short_weighted_score), reverse=True)
-            for ss in short_ranked:
-                if len(active_syms) >= max_pos:
-                    break
-                if ss.symbol in active_syms or ss.currency != "USD":
-                    continue
-                if abs(ss.short_weighted_score) < 4.0:
-                    continue
-                is_long = ss.short_weighted_score > 0
-                dir_key = "LONG" if is_long else "SHORT"
-                if ss.symbol in CORRELATED_CRYPTO_BASKET and dir_key in corr_dirs:
-                    continue
-                flt = evaluate_asset_filters(ss.symbol, tf_maps.get(ss.symbol), deriv_by_sym.get(ss.symbol), summ_map.get(ss.symbol), ss)
-                if (not is_long and flt.block_short) or (is_long and flt.block_long_chase):
-                    continue
-                # Must align with 4H context unless Absorption/Rejection explicitly permits counter-trend scalp
-                ctx_4h = ss.context_4h_score or 0.0
-                if is_long and ctx_4h <= -2.0 and not flt.absorption_long:
-                    continue
-                if (not is_long) and ctx_4h >= 2.0 and not flt.rejection_short:
-                    continue
-                short_risk = gov.effective_short_risk_usd
-                if open_risk + short_risk > gov.max_heat_usd:
-                    continue
-                price = float(prices_copy.get(ss.symbol) or ss.current_price or 0.0)
-                if price <= 0:
-                    continue
-
-                dec = 0 if ss.currency == "VND" else 2
-                # Anti-chase on extreme 15M/1H RSI -> Limit at EMA20 15M / S1-R1 1H
-                rsi_hot = (ss.rsi_15m or 50) >= 70 or (ss.rsi_1h or 50) >= 70
-                rsi_cold = (ss.rsi_15m or 50) <= 30 or (ss.rsi_1h or 50) <= 30
-                use_limit = (is_long and rsi_hot) or ((not is_long) and rsi_cold) or flt.absorption_long or flt.rejection_short
-                if use_limit:
-                    limit_lvl = (ss.ema20_15m or ss.s1_1h or price * 0.994) if is_long else (ss.ema20_15m or ss.r1_1h or price * 1.006)
-                    if is_long and limit_lvl >= price * 0.998:
-                        limit_lvl = price * 0.995
-                    if (not is_long) and limit_lvl <= price * 1.002:
-                        limit_lvl = price * 1.005
-                    entry_p = round(float(limit_lvl), dec)
-                    st_str = "Chờ khớp"
-                else:
-                    entry_p = round(price, dec)
-                    st_str = "Đang mở"
-
-                swing_ref = ss.swing_low_15m if is_long else ss.swing_high_15m
-                sl_pct, sl_p, tp1, tp2, cap = compute_short_tf_levels(
-                    entry_p, is_long, ss.atr_1h_pct, swing_ref, short_risk, dec
-                )
-                order = self.orders_store.create_order(
-                    {
-                        "symbol": ss.symbol,
-                        "timeframe": "1H (15p-30p)",
-                        "direction": f"{'Long' if is_long else 'Short'} / Bot 15p-1H",
-                        "status": st_str,
-                        "entry": entry_p,
-                        "sl": sl_p,
-                        "tp1": tp1,
-                        "tp2": tp2,
-                        "capital_usd": cap,
-                        "note": f"[Bot Khung ngắn $50 | SL {sl_pct:.2f}% >=1.5x ATR 1H | Điểm {ss.short_weighted_score:+.1f}]",
-                        "is_auto": True,
-                        "strategy": "SHORT_15M_1H",
-                    }
-                )
-                ev = self.orders_store.record_execution_event(
-                    order_id=int(order["id"]),
-                    symbol=ss.symbol,
-                    event_type="AUTO_SIGNAL_SHORT",
-                    price=entry_p,
-                    pnl_usd=None,
-                    detail=f"{st_str} {'Long' if is_long else 'Short'} 15p-1H @ {entry_p:.{dec}f} | SL {sl_p:.{dec}f} ({sl_pct:.1f}%) | Vốn ${cap:,.0f}",
-                )
-                created_events.append(ev)
-                self._notify_execution_event(ev)
-                active_syms.add(ss.symbol)
-                if s_dir := dir_key if ss.symbol in CORRELATED_CRYPTO_BASKET else None:
-                    corr_dirs.add(s_dir)
-                if st_str == "Đang mở":
-                    open_risk += short_risk
+        # Note: Legacy standalone MULTI_TF_4H & SHORT_15M_1H bots are retired;
+        # timeframes (15M/30M/1H, 4H, 1D, 1W, 1M) are scanned inside the 5 core methods above.
 
         if created_events:
             with self._lock:

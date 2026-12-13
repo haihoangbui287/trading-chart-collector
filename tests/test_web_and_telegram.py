@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from src.config import load_config
 from src.models import ActiveOrderStatus, AssetSummary, CryptoDerivativesSnapshot, ShortTimeframeSummary
-from src.telegram.bot import AlertDeduplicator, TelegramBotPoller, TelegramNotifier
+from src.telegram.bot import AlertDeduplicator, TelegramBotPoller, TelegramNotifier, format_strategy_leaderboard_html
 from src.web.bot_strategy import (
     assess_portfolio_context,
     compute_five_strategy_levels,
@@ -18,7 +18,7 @@ from src.web.bot_strategy import (
     evaluate_pending_trailing,
     scan_five_strategies,
 )
-from src.web.orders_store import OrdersStore
+from src.web.orders_store import CORE_FIVE_STRATEGIES, OrdersStore
 from src.web.server import create_app
 from src.web.state import MarketStateService
 
@@ -730,6 +730,74 @@ class TestTelegramAndWeb(unittest.TestCase):
         sfp_sigs = [s for s in scan_five_strategies([eth], [], {"ETH": sfp_wick}, {"ETH": 101.2}) if s["strategy"] == "SFP"]
         self.assertEqual(len(sfp_sigs), 1)
         self.assertGreaterEqual(sfp_sigs[0]["confidence"], 88)
+
+    def test_strict_five_methods_and_timeframe_breakdown(self) -> None:
+        from dataclasses import asdict
+
+        with tempfile.TemporaryDirectory() as tmp:
+            st = OrdersStore(db_path=Path(tmp) / "strict_five.db")
+            # Closed SFP trade on 15M (Short TF) -> Win
+            o1 = st.create_order({"symbol": "BTC", "timeframe": "15M", "direction": "Long / [SFP]", "status": "Đang mở", "entry": 100.0, "sl": 96.0, "capital_usd": 1000.0, "strategy": "SFP"})
+            st.update_order(o1["id"], {"status": "Chốt lời", "exit_price": 106.0, "pnl_usd": 60.0})
+            # Closed legacy SHORT_15M_1H trade -> must NOT appear in by_strategy or best_strategy, MUST appear in by_timeframe["SHORT"]
+            o2 = st.create_order({"symbol": "ETH", "timeframe": "1H (15p-30p)", "direction": "Long / Bot 15p-1H", "status": "Đang mở", "entry": 100.0, "sl": 97.0, "capital_usd": 1000.0, "strategy": "SHORT_15M_1H"})
+            st.update_order(o2["id"], {"status": "Chốt lời", "exit_price": 112.0, "pnl_usd": 120.0})
+            # Closed legacy MULTI_TF_4H trade on 4H -> must NOT appear in by_strategy, MUST appear in by_timeframe["4H"]
+            o3 = st.create_order({"symbol": "NVDA", "timeframe": "4H", "direction": "Short", "status": "Đang mở", "entry": 120.0, "sl": 126.0, "capital_usd": 1000.0, "strategy": "MULTI_TF_4H"})
+            st.update_order(o3["id"], {"status": "Cắt lỗ", "exit_price": 126.0, "pnl_usd": -50.0})
+            # Open VCP trade on 1D & Pullback pending on 1W & MeanRev closed on 1M
+            st.create_order({"symbol": "SOL", "timeframe": "1D", "direction": "Long / [VCP]", "status": "Đang mở", "entry": 150.0, "sl": 144.0, "capital_usd": 1000.0, "strategy": "VCP"})
+            st.create_order({"symbol": "AMD", "timeframe": "1W", "direction": "Long / [PULLBACK]", "status": "Chờ khớp", "entry": 160.0, "sl": 150.0, "capital_usd": 1000.0, "strategy": "PULLBACK"})
+            o6 = st.create_order({"symbol": "META", "timeframe": "1M", "direction": "Long / [MEAN_REV]", "status": "Đang mở", "entry": 500.0, "sl": 470.0, "capital_usd": 1000.0, "strategy": "MEAN_REV"})
+            st.update_order(o6["id"], {"status": "Chốt lời", "exit_price": 520.0, "pnl_usd": 40.0})
+
+            perf = st.summarize_performance()
+            strat_codes = [r.strategy for r in perf.by_strategy]
+            self.assertEqual(strat_codes, list(CORE_FIVE_STRATEGIES))
+            self.assertNotIn("SHORT_15M_1H", strat_codes)
+            self.assertNotIn("MULTI_TF_4H", strat_codes)
+            self.assertIn(perf.best_strategy, set(CORE_FIVE_STRATEGIES))
+
+            tf_map_rows = {r.timeframe_group: r for r in perf.by_timeframe}
+            self.assertEqual(list(tf_map_rows.keys()), ["SHORT", "4H", "1D", "1W", "1M"])
+            self.assertEqual(tf_map_rows["SHORT"].total_orders, 2)
+            self.assertEqual(tf_map_rows["SHORT"].wins, 2)
+            self.assertAlmostEqual(tf_map_rows["SHORT"].net_pnl_usd, 180.0, places=2)
+            self.assertEqual(tf_map_rows["4H"].losses, 1)
+            self.assertEqual(tf_map_rows["1D"].open_orders, 1)
+            self.assertEqual(tf_map_rows["1W"].pending_orders, 1)
+            self.assertEqual(tf_map_rows["1M"].wins, 1)
+
+            tg_txt = format_strategy_leaderboard_html(asdict(perf), "2026-12-13 08:30")
+            self.assertIn("PHÂN BỔ THEO KHUNG THỜI GIAN SỬ DỤNG", tg_txt)
+            self.assertIn("Khung Ngày (1D)", tg_txt)
+            self.assertIn("Khung Tuần (1W)", tg_txt)
+            self.assertIn("Khung Tháng (1M)", tg_txt)
+
+        # 5-method multi-timeframe signal detection & timeframe_note check (15M & 1W)
+        sfp_candles = [
+            {"open": 102.0, "high": 104.0, "low": 100.0, "close": 101.5, "volume": 100.0, "rsi14": 48.0, "is_closed": True}
+            for _ in range(15)
+        ] + [
+            {"open": 100.2, "high": 102.0, "low": 99.1, "close": 101.2, "volume": 180.0, "rsi14": 52.0, "is_closed": True}
+        ]
+        btc = AssetSummary(
+            symbol="BTC", name="Bitcoin", category="crypto", currency="USD",
+            current_price=101.2, change_1h_pct=0.2, change_1d_pct=0.5, score_1m=1.0, score_1w=1.0,
+            score_1d=1.0, score_4h=2.0, score_1h=2.0, weighted_score=1.5, rating_5_tier="MILD LONG",
+            trigger_1h="", rsi_4h=48.0, rsi_1d=50.0, ema20_4h=101.0, ema50_4h=100.0, atr_4h_pct=1.8,
+            support_near=99.0, resistance_near=105.0, suggested_sl_pct=3.0,
+            suggested_position_usd=1666.0, tp1_price=105.0, tp2_price=108.0, alerts="", source_summary="Test",
+        )
+        sigs_15m = [s for s in scan_five_strategies([btc], [], {"BTC": {"15M": {"candles": sfp_candles, "atr_pct": 1.2}}}, {"BTC": 101.2}) if s["strategy"] == "SFP"]
+        self.assertEqual(len(sigs_15m), 1)
+        self.assertEqual(sigs_15m[0]["timeframe"], "15M")
+        self.assertEqual(sigs_15m[0]["timeframe_note"], "Khung ngắn (15p)")
+
+        sigs_1w = [s for s in scan_five_strategies([btc], [], {"BTC": {"1W": {"candles": sfp_candles, "atr_pct": 3.5}}}, {"BTC": 101.2}) if s["strategy"] == "SFP"]
+        self.assertEqual(len(sigs_1w), 1)
+        self.assertEqual(sigs_1w[0]["timeframe"], "1W")
+        self.assertEqual(sigs_1w[0]["timeframe_note"], "Khung Tuần (1W)")
 
 
 if __name__ == "__main__":

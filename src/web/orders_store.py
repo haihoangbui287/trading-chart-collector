@@ -18,6 +18,7 @@ from src.models import (
     AssetPerformanceRow,
     ClosedTradeSummary,
     StrategyPerformanceRow,
+    TimeframePerformanceRow,
     TradingPerformanceSummary,
 )
 from src.sheets.formatter import _parse_sheet_datetime, _parse_sheet_number
@@ -34,10 +35,36 @@ STRATEGY_LABELS: dict[str, str] = {
     "VCP": "3. Nén biến động (VCP/Squeeze)",
     "MEAN_REV": "4. Mean Reversion + Phân kỳ",
     "ORDERFLOW": "5. Phái sinh quá tải (Orderflow)",
-    "MULTI_TF_4H": "Đa khung 4H (EMA7)",
-    "SHORT_15M_1H": "Khung ngắn 15p-1H",
-    "MANUAL": "Thủ công / Khác",
+    "MULTI_TF_4H": "Lệnh cũ (Khung 4H)",
+    "SHORT_15M_1H": "Lệnh cũ (Khung ngắn 15p-1H)",
+    "MANUAL": "Thủ công (Ngoài 5 PP)",
 }
+
+CORE_TIMEFRAME_GROUPS: tuple[str, ...] = ("SHORT", "4H", "1D", "1W", "1M")
+
+TIMEFRAME_GROUP_LABELS: dict[str, str] = {
+    "SHORT": "Khung ngắn (15p-30p-1H)",
+    "4H": "Khung 4H",
+    "1D": "Khung Ngày (1D)",
+    "1W": "Khung Tuần (1W)",
+    "1M": "Khung Tháng (1M)",
+}
+
+
+def normalize_timeframe_group(raw_tf: str | None) -> str:
+    """Group any timeframe label into SHORT (15p-1H), 4H, 1D, 1W, or 1M."""
+    s = str(raw_tf or "").strip().upper()
+    if any(k in s for k in ("15M", "30M", "1H", "15P", "30P", "KHUNG NGẮN", "NGẮN")):
+        return "SHORT"
+    if "4H" in s:
+        return "4H"
+    if "1D" in s or "NGÀY" in s or "DAILY" in s:
+        return "1D"
+    if "1W" in s or "TUẦN" in s or "WEEK" in s:
+        return "1W"
+    if "1M" in s or "THÁNG" in s or "MONTH" in s:
+        return "1M"
+    return "4H"
 
 
 def normalize_strategy_code(raw: str | None, direction: str = "", note: str = "", is_auto: bool = False) -> str:
@@ -524,6 +551,7 @@ class OrdersStore:
                     strategy=strat_code,
                     tp1_hit=tp1_hit,
                     realized_partial_pnl=round(partial_pnl, 2),
+                    timeframe_group=normalize_timeframe_group(str(o["timeframe"])),
                 )
             )
         return results
@@ -540,6 +568,13 @@ class OrdersStore:
             }
             for code in CORE_FIVE_STRATEGIES
         }
+        by_tf_acc: dict[str, dict[str, Any]] = {
+            grp: {
+                "total": 0, "closed": 0, "open": 0, "pending": 0,
+                "wins": 0, "losses": 0, "gp": 0.0, "gl": 0.0, "net_pnl": 0.0,
+            }
+            for grp in CORE_TIMEFRAME_GROUPS
+        }
         total_orders = 0
         open_orders = 0
         pending_orders = 0
@@ -550,37 +585,50 @@ class OrdersStore:
                 continue
             sym = str(o["symbol"]).upper()
             strat = normalize_strategy_code(o.get("strategy"), str(o.get("direction") or ""), str(o.get("note") or ""), bool(o.get("is_auto")))
+            tf_grp = normalize_timeframe_group(str(o.get("timeframe") or ""))
             bucket = by_asset_acc.setdefault(
                 sym,
                 {"total": 0, "closed": 0, "open": 0, "pending": 0, "wins": 0, "losses": 0, "net_pnl": 0.0},
             )
-            sbucket = by_strat_acc.setdefault(
-                strat,
-                {"total": 0, "closed": 0, "open": 0, "pending": 0, "wins": 0, "losses": 0, "gp": 0.0, "gl": 0.0, "net_pnl": 0.0},
-            )
+            # Only accumulate strategy stats for the 5 core bot methods (never pollute with timeframe tags).
+            sbucket = by_strat_acc.get(strat)
+            tbucket = by_tf_acc[tf_grp]
             total_orders += 1
             bucket["total"] += 1
-            sbucket["total"] += 1
+            tbucket["total"] += 1
+            if sbucket is not None:
+                sbucket["total"] += 1
             if status == "Đang mở":
                 open_orders += 1
                 bucket["open"] += 1
-                sbucket["open"] += 1
+                tbucket["open"] += 1
+                if sbucket is not None:
+                    sbucket["open"] += 1
                 partial_banked = float(o.get("realized_partial_pnl") or 0.0)
                 if bool(o.get("tp1_hit")) and abs(partial_banked) > 0:
                     # 50% profit is already realized in cash at TP1 and SL is locked at Breakeven:
                     # record it immediately in realized PnL & win stats (no double-count when fully closed later).
                     bucket["closed"] += 1
                     bucket["net_pnl"] += partial_banked
-                    sbucket["closed"] += 1
-                    sbucket["net_pnl"] += partial_banked
+                    tbucket["closed"] += 1
+                    tbucket["net_pnl"] += partial_banked
+                    if sbucket is not None:
+                        sbucket["closed"] += 1
+                        sbucket["net_pnl"] += partial_banked
                     if partial_banked > 0:
                         bucket["wins"] += 1
-                        sbucket["wins"] += 1
-                        sbucket["gp"] += partial_banked
+                        tbucket["wins"] += 1
+                        tbucket["gp"] += partial_banked
+                        if sbucket is not None:
+                            sbucket["wins"] += 1
+                            sbucket["gp"] += partial_banked
                     elif partial_banked < 0:
                         bucket["losses"] += 1
-                        sbucket["losses"] += 1
-                        sbucket["gl"] += partial_banked
+                        tbucket["losses"] += 1
+                        tbucket["gl"] += partial_banked
+                        if sbucket is not None:
+                            sbucket["losses"] += 1
+                            sbucket["gl"] += partial_banked
                     closed_trades.append(
                         ClosedTradeSummary(
                             order_time=str(o["order_time"]),
@@ -599,21 +647,32 @@ class OrdersStore:
             if status == "Chờ khớp":
                 pending_orders += 1
                 bucket["pending"] += 1
-                sbucket["pending"] += 1
+                tbucket["pending"] += 1
+                if sbucket is not None:
+                    sbucket["pending"] += 1
                 continue
             pnl = float(o["pnl_usd"]) if o["pnl_usd"] is not None else 0.0
             bucket["closed"] += 1
             bucket["net_pnl"] += pnl
-            sbucket["closed"] += 1
-            sbucket["net_pnl"] += pnl
+            tbucket["closed"] += 1
+            tbucket["net_pnl"] += pnl
+            if sbucket is not None:
+                sbucket["closed"] += 1
+                sbucket["net_pnl"] += pnl
             if pnl > 0:
                 bucket["wins"] += 1
-                sbucket["wins"] += 1
-                sbucket["gp"] += pnl
+                tbucket["wins"] += 1
+                tbucket["gp"] += pnl
+                if sbucket is not None:
+                    sbucket["wins"] += 1
+                    sbucket["gp"] += pnl
             elif pnl < 0:
                 bucket["losses"] += 1
-                sbucket["losses"] += 1
-                sbucket["gl"] += pnl
+                tbucket["losses"] += 1
+                tbucket["gl"] += pnl
+                if sbucket is not None:
+                    sbucket["losses"] += 1
+                    sbucket["gl"] += pnl
             closed_trades.append(
                 ClosedTradeSummary(
                     order_time=str(o["order_time"]),
@@ -693,7 +752,30 @@ class OrdersStore:
                 )
             )
 
-        # Rank strategies with closed trades first (by win_rate, profit_factor, net_pnl), then core order
+        by_timeframe_rows: list[TimeframePerformanceRow] = []
+        for grp, tb in by_tf_acc.items():
+            t_cnt = tb["closed"]
+            t_wr = (tb["wins"] / t_cnt * 100.0) if t_cnt > 0 else 0.0
+            t_pf = (tb["gp"] / abs(tb["gl"])) if tb["gl"] < 0 else (99.99 if tb["gp"] > 0 else 0.0)
+            t_exp = (tb["net_pnl"] / t_cnt) if t_cnt > 0 else 0.0
+            by_timeframe_rows.append(
+                TimeframePerformanceRow(
+                    timeframe_group=grp,
+                    label=TIMEFRAME_GROUP_LABELS.get(grp, grp),
+                    total_orders=tb["total"],
+                    closed_orders=t_cnt,
+                    open_orders=tb["open"],
+                    pending_orders=tb["pending"],
+                    wins=tb["wins"],
+                    losses=tb["losses"],
+                    win_rate_pct=round(t_wr, 1),
+                    net_pnl_usd=round(tb["net_pnl"], 2),
+                    profit_factor=round(t_pf, 2),
+                    expectancy_usd=round(t_exp, 2),
+                )
+            )
+
+        # Rank strictly among the 5 core methods with closed trades first
         ranked_closed = [r for r in by_strategy_rows if r.closed_orders > 0]
         ranked_closed.sort(key=lambda r: (r.win_rate_pct, r.profit_factor, r.net_pnl_usd), reverse=True)
         best_strategy = ranked_closed[0].strategy if ranked_closed else ""
@@ -715,6 +797,7 @@ class OrdersStore:
             max_drawdown_usd=round(max_dd, 2),
             by_asset=by_asset_rows,
             by_strategy=by_strategy_rows,
+            by_timeframe=by_timeframe_rows,
             best_strategy=best_strategy,
             recent_closed=list(reversed(closed_trades[-10:])),
         )

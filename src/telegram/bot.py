@@ -236,15 +236,17 @@ def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) 
     if five:
         lines.append("\n⚡ <b>Tín hiệu 5 phương thức đang khớp điều kiện:</b>")
         for s in five[:5]:
+            tf_txt = s.get("timeframe_note") or s.get("timeframe", "4H")
             lines.append(
-                f"• <b>[{_esc(s['strategy'])}] {_esc(s['symbol'])}</b> ({_esc(s['direction'])} {s['timeframe']}) @ <code>{s['entry']}</code> | SL {s['sl']} | TP1(1R) {s['tp1']}"
+                f"• <b>[{_esc(s['strategy'])}] {_esc(s['symbol'])}</b> ({_esc(s['direction'])} · {_esc(tf_txt)}) @ <code>{s['entry']}</code> | SL {s['sl']} | TP1(1R) {s['tp1']}"
             )
     return "\n".join(lines)
 
 
 def format_strategy_leaderboard_html(perf: dict[str, Any], updated_at_local: str) -> str:
-    """Format win-rate leaderboard across the 5 trading methods for Telegram `/hieusuat`."""
+    """Format win-rate leaderboard across the 5 trading methods and timeframe breakdown for Telegram `/hieusuat`."""
     rows = perf.get("by_strategy") or []
+    tf_rows = perf.get("by_timeframe") or []
     best = perf.get("best_strategy") or ""
     lines = [
         f"🏆 <b>THỐNG KÊ HIỆU SUẤT 5 PHƯƠNG THỨC ({_esc(updated_at_local)} GMT+7)</b>",
@@ -259,6 +261,15 @@ def format_strategy_leaderboard_html(perf: dict[str, Any], updated_at_local: str
             f"   Đóng: {r.get('closed_orders', 0)} ({r.get('wins', 0)}W-{r.get('losses', 0)}L) | Mở: {r.get('open_orders', 0)} | "
             f"WR: <b>{r.get('win_rate_pct', 0):.1f}%</b> | PF: {r.get('profit_factor', 0):.2f} | PnL: <b>${r.get('net_pnl_usd', 0):+.2f}</b>"
         )
+    if tf_rows:
+        lines.append("")
+        lines.append("⏱️ <b>PHÂN BỔ THEO KHUNG THỜI GIAN SỬ DỤNG:</b>")
+        for tr in tf_rows:
+            lines.append(
+                f"• <b>{_esc(tr.get('label'))}</b>: {tr.get('total_orders', 0)} lệnh "
+                f"(Đóng {tr.get('closed_orders', 0)}: {tr.get('wins', 0)}W-{tr.get('losses', 0)}L | "
+                f"WR {tr.get('win_rate_pct', 0):.1f}% | PnL <b>${tr.get('net_pnl_usd', 0):+.2f}</b>)"
+            )
     return "\n".join(lines)
 
 

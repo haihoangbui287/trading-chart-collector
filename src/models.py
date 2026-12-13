@@ -185,6 +185,7 @@ class ActiveOrderStatus:
     strategy: str = ""
     tp1_hit: bool = False
     realized_partial_pnl: float = 0.0
+    timeframe_group: str = ""
 
 
 @dataclass
@@ -280,6 +281,24 @@ class StrategyPerformanceRow:
 
 
 @dataclass
+class TimeframePerformanceRow:
+    """Aggregated performance stats for one timeframe bucket (not a strategy method)."""
+
+    timeframe_group: str
+    label: str
+    total_orders: int
+    closed_orders: int
+    open_orders: int
+    pending_orders: int
+    wins: int
+    losses: int
+    win_rate_pct: float
+    net_pnl_usd: float
+    profit_factor: float
+    expectancy_usd: float
+
+
+@dataclass
 class TradingPerformanceSummary:
     """Overall trading performance summary calculated from 'Nhat ky Lenh'."""
 
@@ -299,5 +318,6 @@ class TradingPerformanceSummary:
     max_drawdown_usd: float = 0.0
     by_asset: list[AssetPerformanceRow] = field(default_factory=list)
     by_strategy: list[StrategyPerformanceRow] = field(default_factory=list)
+    by_timeframe: list[TimeframePerformanceRow] = field(default_factory=list)
     best_strategy: str = ""
     recent_closed: list[ClosedTradeSummary] = field(default_factory=list)
