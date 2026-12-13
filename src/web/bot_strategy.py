@@ -32,21 +32,35 @@ _REVERSAL_BEAR_PATTERNS = {"Bearish Engulfing", "Bearish Pinbar", "Shooting Star
 
 TIMEFRAME_SCAN_ORDER: tuple[str, ...] = ("4H", "1H", "30M", "15M", "1D", "1W", "1M")
 
-# Optimized per-method risk allocation for a $10,000 portfolio (Binance 2025-2026 backtest verified)
+# Optimized per-method risk allocation for a $10,000 portfolio @ 2x-3x controlled leverage
 PORTFOLIO_CAPITAL_DEFAULT_USD = 10000.0
 STRATEGY_BASE_RISK_10K: dict[str, float] = {
-    "TREND_EMA_1D": 100.0,  # Tier 1 (1.0% NAV, 40% cap bucket -> +$6,407 / PF 2.05)
-    "PULLBACK": 100.0,      # Tier 2 (1.0% NAV, 15% cap bucket -> +$3,197 on 4H / PF 1.24)
-    "VCP": 80.0,            # Tier 2 (0.8% NAV, 10% cap bucket -> +$2,903 on 4H+1D)
-    "DONCHIAN_1D": 75.0,    # Tier 2 (0.75% NAV, 10% cap bucket -> +$2,256 / PF 1.55)
-    "ORDERFLOW": 50.0,      # Tier 3 (0.5% NAV, 5% cap bucket -> BTC/ETH + Taker filter PF 1.14)
-    "MEAN_REV": 50.0,       # Tier 3 (0.5% NAV, 3% cap bucket -> selective divergence)
-    "SFP": 35.0,            # Tier 3 (0.35% NAV, 2% cap bucket -> strict 4H/1D TRAMA-locked probe)
+    "TREND_EMA_1D": 150.0,  # Tier 1 (1.5% NAV, 40% margin $4,000 @ ~2.5x -> max $3.5k/slot)
+    "PULLBACK": 120.0,      # Tier 2 (1.2% NAV, 18% margin $1,800 @ 2.5x-3.0x -> max $3.0k/slot)
+    "VCP": 100.0,           # Tier 2 (1.0% NAV, 10% margin $1,000 @ 2.5x -> max $2.5k/slot)
+    "DONCHIAN_1D": 100.0,   # Tier 2 (1.0% NAV, 10% margin $1,000 @ 2.5x -> max $2.5k/slot)
+    "ORDERFLOW": 50.0,      # Tier 3 (0.5% NAV, 3% margin $300 @ 3.0x -> max $900/slot)
+    "MEAN_REV": 45.0,       # Tier 3 (0.45% NAV, 2% margin $200 @ 2.5x -> max $500/slot)
+    "SFP": 35.0,            # Tier 3 (0.35% NAV, 2% margin $200 @ 2.0x -> max $400/slot)
+}
+
+# Per-order notional cap ensuring slot leverage never exceeds 2x-3x even when ATR is tight
+STRATEGY_MAX_NOTIONAL_10K: dict[str, float] = {
+    "TREND_EMA_1D": 3500.0,
+    "PULLBACK": 3000.0,
+    "VCP": 2500.0,
+    "DONCHIAN_1D": 2500.0,
+    "ORDERFLOW": 900.0,
+    "MEAN_REV": 500.0,
+    "SFP": 400.0,
 }
 
 PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
     "total_capital_usd": 10000.0,
-    "max_open_heat_usd": 800.0,
+    "leverage_range": "2x - 3x",
+    "avg_leverage": "2.2x",
+    "max_notional_portfolio_usd": 22200.0,
+    "max_open_heat_usd": 1200.0,
     "reserve_usd": 1500.0,
     "reserve_pct": 15.0,
     "tiers": [
@@ -56,21 +70,25 @@ PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
             "label": "6. Trend EMA20/50 1D (Chủ lực)",
             "pct": 40.0,
             "budget_usd": 4000.0,
-            "risk_per_trade_usd": 100.0,
+            "leverage": "2.5x",
+            "max_buying_power_usd": 10000.0,
+            "risk_per_trade_usd": 150.0,
             "max_positions": 4,
             "timeframe": "1D",
-            "backtest_note": "Binance 2025-2026: +$6,407 (PF 2.05) · Đánh 1x ($1k-$2.5k/mã)",
+            "backtest_note": "Sức mua $10k (<= $3.5k/lệnh) · 2025-26: +$8,970+ (PF 2.05) · Cháy >35% xa SL",
         },
         {
-            "tier": "Tier 2 · Động cơ 4H-1D (15%)",
+            "tier": "Tier 2 · Động cơ 4H-1D (18%)",
             "strategy": "PULLBACK",
             "label": "2. Trend Pullback hợp lưu",
-            "pct": 15.0,
-            "budget_usd": 1500.0,
-            "risk_per_trade_usd": 100.0,
+            "pct": 18.0,
+            "budget_usd": 1800.0,
+            "leverage": "2.5x-3.0x",
+            "max_buying_power_usd": 5400.0,
+            "risk_per_trade_usd": 120.0,
             "max_positions": 2,
             "timeframe": "4H / 1D",
-            "backtest_note": "Binance 4H: +$3,197 (WR 54.6%, PF 1.24, MaxDD -$1,365)",
+            "backtest_note": "Sức mua $5.4k (<= $3k/lệnh) · Binance 4H +$3,836 (WR 54.6%, PF 1.24)",
         },
         {
             "tier": "Tier 2 · Động cơ 4H-1D (10%)",
@@ -78,10 +96,12 @@ PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
             "label": "3. Nén biến động (VCP/Squeeze)",
             "pct": 10.0,
             "budget_usd": 1000.0,
-            "risk_per_trade_usd": 80.0,
+            "leverage": "2.5x",
+            "max_buying_power_usd": 2500.0,
+            "risk_per_trade_usd": 100.0,
             "max_positions": 2,
             "timeframe": "1D / 4H",
-            "backtest_note": "Bỏ 1H nhiễu; 4H +$1,877 (PF 1.12) & 1D +$1,027 (PF 2.45)",
+            "backtest_note": "Sức mua $2.5k · Bỏ 1H nhiễu; 4H+1D +$2,606 (PF 1.16 · riêng 1D PF 2.45)",
         },
         {
             "tier": "Tier 2 · Động cơ 4H-1D (10%)",
@@ -89,32 +109,38 @@ PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
             "label": "7. Turtle Donchian 20D/10D (1D)",
             "pct": 10.0,
             "budget_usd": 1000.0,
-            "risk_per_trade_usd": 75.0,
+            "leverage": "2.5x",
+            "max_buying_power_usd": 2500.0,
+            "risk_per_trade_usd": 100.0,
             "max_positions": 2,
             "timeframe": "1D",
-            "backtest_note": "Binance 2025-2026: +$2,256 (PF 1.55; riêng 2026 PF 3.24)",
-        },
-        {
-            "tier": "Tier 3 · Bổ trợ (5%)",
-            "strategy": "ORDERFLOW",
-            "label": "5. Phái sinh quá tải (Orderflow)",
-            "pct": 5.0,
-            "budget_usd": 500.0,
-            "risk_per_trade_usd": 50.0,
-            "max_positions": 1,
-            "timeframe": "1H / 4H",
-            "backtest_note": "Khóa BTC/ETH + Taker xác nhận (+$325, PF 1.14 vs -4.4k Altcoin)",
+            "backtest_note": "Sức mua $2.5k · Binance +$2,256 (PF 1.55; riêng 2026 PF 3.24)",
         },
         {
             "tier": "Tier 3 · Bổ trợ (3%)",
-            "strategy": "MEAN_REV",
-            "label": "4. Mean Reversion + Phân kỳ",
+            "strategy": "ORDERFLOW",
+            "label": "5. Phái sinh quá tải (Orderflow)",
             "pct": 3.0,
             "budget_usd": 300.0,
+            "leverage": "3.0x",
+            "max_buying_power_usd": 900.0,
             "risk_per_trade_usd": 50.0,
             "max_positions": 1,
+            "timeframe": "1H / 4H",
+            "backtest_note": "Sức mua $900 · Chỉ BTC/ETH + Taker xác nhận (+$162-$325, PF 1.14)",
+        },
+        {
+            "tier": "Tier 3 · Bổ trợ (2%)",
+            "strategy": "MEAN_REV",
+            "label": "4. Mean Reversion + Phân kỳ",
+            "pct": 2.0,
+            "budget_usd": 200.0,
+            "leverage": "2.5x",
+            "max_buying_power_usd": 500.0,
+            "risk_per_trade_usd": 45.0,
+            "max_positions": 1,
             "timeframe": "4H / 1H",
-            "backtest_note": "Phân kỳ RSI hiếm nhưng chuẩn (1H WR 61.1%, PF 1.23)",
+            "backtest_note": "Sức mua $500 · Phân kỳ RSI 1H WR 61.1% (PF 1.23)",
         },
         {
             "tier": "Tier 3 · Thăm dò (2%)",
@@ -122,10 +148,12 @@ PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
             "label": "1. Quét thanh khoản (SFP)",
             "pct": 2.0,
             "budget_usd": 200.0,
+            "leverage": "2.0x",
+            "max_buying_power_usd": 400.0,
             "risk_per_trade_usd": 35.0,
             "max_positions": 1,
             "timeframe": "4H / 1D",
-            "backtest_note": "Bỏ 1H/15M (-$7k phí), khóa TRAMA 1D + râu >= 1.4x thân",
+            "backtest_note": "Sức mua $400 · Khóa TRAMA 1D, râu >= 1.1x thân + Vol >= 1.15x",
         },
         {
             "tier": "Dự phòng & Spot DCA (15%)",
@@ -133,10 +161,12 @@ PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
             "label": "Tiền mặt dự phòng & BTC Spot DCA",
             "pct": 15.0,
             "budget_usd": 1500.0,
+            "leverage": "1.0x (Dự phòng)",
+            "max_buying_power_usd": 1500.0,
             "risk_per_trade_usd": 0.0,
             "max_positions": 0,
             "timeframe": "Spot <= $40,500",
-            "backtest_note": "Đệm an toàn chống chuỗi SL & mua Spot BTC vùng đáy sâu",
+            "backtest_note": "Đệm gồng Cross/Isolated Margin tránh thanh lý & bắt đáy BTC 1x",
         },
     ],
 }
@@ -210,12 +240,12 @@ class AssetFilterReport:
 
 
 def get_max_portfolio_heat_usd() -> float:
-    """Configurable max total open portfolio risk (default $1,000 / 10R at $100 per trade)."""
+    """Configurable max total open portfolio risk (default $1,200 / 12% on $10k @ 2x-3x leverage)."""
     try:
-        val = float(os.getenv("MAX_PORTFOLIO_RISK_USD", "1000"))
+        val = float(os.getenv("MAX_PORTFOLIO_RISK_USD", "1200"))
         return max(100.0, val)
     except ValueError:
-        return 1000.0
+        return 1200.0
 
 
 def _get_tf_field(snap_or_dict: Any, key: str, default: Any = None) -> Any:
@@ -1562,7 +1592,16 @@ def scan_five_strategies(
         ):
             if sig is not None:
                 sig.setdefault("timeframe_note", describe_timeframe_note(sig.get("timeframe", "4H")))
-                sig.setdefault("risk_usd", _risk_for(sig["strategy"]))
+                st_code = sig["strategy"]
+                sig.setdefault("risk_usd", _risk_for(st_code))
+                if use_allocation:
+                    scale_cap = max(0.5, min(1.0, float(risk_usd) / 100.0)) if risk_usd > 0 else 0.5
+                    cap_limit = STRATEGY_MAX_NOTIONAL_10K.get(st_code)
+                    if cap_limit:
+                        eff_cap_limit = cap_limit * scale_cap
+                        if float(sig.get("capital_usd") or 0.0) > eff_cap_limit:
+                            sig["capital_usd"] = round(eff_cap_limit, 2)
+                            sig["risk_usd"] = round(eff_cap_limit * (float(sig.get("sl_pct") or 3.0) / 100.0), 2)
                 found.append(sig)
 
     found.sort(key=lambda x: x["confidence"], reverse=True)

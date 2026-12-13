@@ -581,7 +581,7 @@ function renderOrdersAndHeat() {
     }
   }
 
-  const maxRisk = Number((snap.portfolio_heat && snap.portfolio_heat.max_risk_usd) || 1000);
+  const maxRisk = Number((snap.portfolio_heat && snap.portfolio_heat.max_risk_usd) || 1200);
   const heatPct = (openRisk / maxRisk) * 100;
   const pSummary = snap.performance || {};
   const netRealized = Number(pSummary.net_pnl_usd || 0);
@@ -874,13 +874,13 @@ function renderJournalTab(evaluatedActive) {
       : `<tr><td colspan="8" class="empty-cell">Chưa có thống kê theo khung thời gian.</td></tr>`;
   }
 
-  // Render $10,000 Optimal Portfolio Allocation Plan
+  // Render $10,000 @ 2x-3x Leverage Portfolio Allocation Plan
   const alloc = snap.bot_insight && snap.bot_insight.portfolio_allocation;
   const allocBody = $("alloc-10k-tbody");
   if (allocBody && alloc && Array.isArray(alloc.tiers)) {
     const badgeEl = $("alloc-summary-badge");
     if (badgeEl) {
-      badgeEl.textContent = `Tổng $${fmtNum(alloc.total_capital_usd || 10000, 0)} · Heat tối đa $${fmtNum(alloc.max_open_heat_usd || 800, 0)} (8%) · Dự phòng $${fmtNum(alloc.reserve_usd || 1500, 0)} (${fmtNum(alloc.reserve_pct || 15, 0)}%)`;
+      badgeEl.textContent = `Vốn $${fmtNum(alloc.total_capital_usd || 10000, 0)} · Đòn bẩy ${alloc.avg_leverage || "2.2x"} (Trần ${alloc.leverage_range || "2x-3x"}) · Sức mua $${fmtNum(alloc.max_notional_portfolio_usd || 22200, 0)} · Heat $${fmtNum(alloc.max_open_heat_usd || 1200, 0)}`;
     }
     allocBody.innerHTML = alloc.tiers
       .map((t) => `
@@ -890,6 +890,8 @@ function renderJournalTab(evaluatedActive) {
           <td class="mono">${escapeHtml(t.timeframe)}</td>
           <td class="num mono">${fmtNum(t.pct, 0)}%</td>
           <td class="num mono"><strong>$${fmtNum(t.budget_usd, 0)}</strong></td>
+          <td class="num mono"><span class="badge badge-accent">${escapeHtml(t.leverage || "2.5x")}</span></td>
+          <td class="num mono"><strong>$${fmtNum(t.max_buying_power_usd || t.budget_usd, 0)}</strong></td>
           <td class="num mono">${t.risk_per_trade_usd > 0 ? "$" + fmtNum(t.risk_per_trade_usd, 0) : "--"}</td>
           <td class="num mono">${t.max_positions > 0 ? t.max_positions : "--"}</td>
           <td class="muted">${escapeHtml(t.backtest_note)}</td>

@@ -803,7 +803,8 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertEqual(len(sigs_1w), 1)
         self.assertEqual(sigs_1w[0]["timeframe"], "1W")
         self.assertEqual(sigs_1w[0]["timeframe_note"], "Khung Tuần (1W)")
-        self.assertEqual(sigs_1w[0]["risk_usd"], 35.0)
+        self.assertLessEqual(sigs_1w[0]["capital_usd"], 400.0)
+        self.assertLessEqual(sigs_1w[0]["risk_usd"], 35.0)
 
         # New Method 6 (TREND_EMA_1D) & Method 7 (DONCHIAN_1D) + $10,000 tiered risk weights
         don_candles = [
@@ -835,8 +836,9 @@ class TestTelegramAndWeb(unittest.TestCase):
         new_sigs = {s["strategy"]: s for s in scan_five_strategies([sol], [], {"SOL": new_tf_map}, {"SOL": 107.0}, risk_usd=100.0)}
         self.assertIn("TREND_EMA_1D", new_sigs)
         self.assertIn("DONCHIAN_1D", new_sigs)
-        self.assertEqual(new_sigs["TREND_EMA_1D"]["risk_usd"], 100.0)
-        self.assertEqual(new_sigs["DONCHIAN_1D"]["risk_usd"], 75.0)
+        self.assertEqual(new_sigs["TREND_EMA_1D"]["risk_usd"], 150.0)
+        self.assertEqual(new_sigs["DONCHIAN_1D"]["risk_usd"], 100.0)
+        self.assertLessEqual(new_sigs["TREND_EMA_1D"]["capital_usd"], 3500.0)
         self.assertEqual(new_sigs["TREND_EMA_1D"]["timeframe"], "1D")
 
     def test_telegram_alert_confirm_buttons_sync_web_and_sheet(self) -> None:

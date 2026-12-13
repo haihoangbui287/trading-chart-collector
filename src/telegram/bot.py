@@ -297,11 +297,11 @@ def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) 
     alloc = bot_insight.get("portfolio_allocation") or {}
     if alloc.get("tiers"):
         lines.append(
-            f"\n💰 <b>Phân bổ vốn ${alloc.get('total_capital_usd', 10000):,.0f}</b> "
-            f"(Heat tối đa ${alloc.get('max_open_heat_usd', 800):,.0f} | Dự phòng ${alloc.get('reserve_usd', 1500):,.0f}):"
+            f"\n💰 <b>Phân bổ vốn ${alloc.get('total_capital_usd', 10000):,.0f} (Đòn bẩy {alloc.get('leverage_range', '2x-3x')})</b>\n"
+            f"   Sức mua: <b>${alloc.get('max_notional_portfolio_usd', 22200):,.0f}</b> | Heat tối đa ${alloc.get('max_open_heat_usd', 1200):,.0f} | Dự phòng ${alloc.get('reserve_usd', 1500):,.0f}"
         )
         for t in alloc["tiers"]:
-            rk = f"Risk ${t['risk_per_trade_usd']:.0f}" if t.get("risk_per_trade_usd", 0) > 0 else "Spot/Đệm"
+            rk = f"Risk ${t['risk_per_trade_usd']:.0f} ({t.get('leverage', '2.5x')})" if t.get("risk_per_trade_usd", 0) > 0 else "Spot/Đệm 1x"
             lines.append(f"• {t['pct']:.0f}% (<b>${t['budget_usd']:,.0f}</b>) {t['strategy']}: {rk}")
     return "\n".join(lines)
 
