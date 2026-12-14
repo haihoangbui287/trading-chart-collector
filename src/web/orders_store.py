@@ -382,7 +382,8 @@ class OrdersStore:
         ):
             is_short = "short" in str(merged["direction"]).lower()
             move = (merged["entry"] - merged["exit_price"]) if is_short else (merged["exit_price"] - merged["entry"])
-            merged["pnl_usd"] = round(float(merged["capital_usd"]) * (move / float(merged["entry"])), 2)
+            partial_banked = float(merged.get("realized_partial_pnl") or 0.0) if bool(merged.get("tp1_hit")) else 0.0
+            merged["pnl_usd"] = round(partial_banked + float(merged["capital_usd"]) * (move / float(merged["entry"])), 2)
 
         with self._lock, self._connect() as conn:
             conn.execute(

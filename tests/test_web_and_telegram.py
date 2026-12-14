@@ -1546,6 +1546,23 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertIn("DCA Cổ phiếu Mỹ (-15% đến -30% từ đỉnh)", tg_html)
         self.assertIn("AVGO", tg_html)
 
+        # 4. Manual close via update_order must preserve realized_partial_pnl after TP1 hit
+        with tempfile.TemporaryDirectory() as tmp:
+            st = OrdersStore(db_path=Path(tmp) / "partial_manual_close.db")
+            ord_tp1 = st.create_order(
+                {
+                    "symbol": "GS", "timeframe": "4H", "direction": "Short / [PULLBACK]",
+                    "status": "Đang mở", "entry": 810.2, "sl": 840.0, "tp1": 780.0,
+                    "capital_usd": 2754.82, "strategy": "PULLBACK",
+                }
+            )
+            st.process_live_executions({"GS": 780.0})
+            mid = st.get_order(ord_tp1["id"])
+            partial = float(mid["realized_partial_pnl"])
+            self.assertGreater(partial, 40.0)
+            closed = st.update_order(ord_tp1["id"], {"status": "Đóng tay", "exit_price": 796.2})
+            self.assertGreater(float(closed["pnl_usd"]), partial + 20.0)
+
 
 if __name__ == "__main__":
     unittest.main()
