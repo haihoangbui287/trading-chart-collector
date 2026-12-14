@@ -27,8 +27,20 @@ BTC_DCA_ZONES: tuple[tuple[float, str, int], ...] = (
     (40500.0, "Pivot S1 1D ($40,500)", 25),
 )
 
-_REVERSAL_BULL_PATTERNS = {"Bullish Engulfing", "Bullish Pinbar", "Hammer"}
-_REVERSAL_BEAR_PATTERNS = {"Bearish Engulfing", "Bearish Pinbar", "Shooting Star"}
+_REVERSAL_BULL_PATTERNS = {
+    "Bullish Engulfing",
+    "Bullish Pinbar",
+    "Pinbar Bull (Rút chân)",
+    "Bullish Pinbar (Rút chân)",
+    "Hammer",
+}
+_REVERSAL_BEAR_PATTERNS = {
+    "Bearish Engulfing",
+    "Bearish Pinbar",
+    "Bearish Pinbar (Rút đầu)",
+    "Shooting Star",
+    "Shooting Star (Rút đầu)",
+}
 
 TIMEFRAME_SCAN_ORDER: tuple[str, ...] = ("4H", "1H", "30M", "15M", "1D", "1W", "1M")
 
@@ -1024,6 +1036,203 @@ def evaluate_open_trend_trailing(
     return proposals
 
 
+def detect_1d_marubozu_booster(s1d: Any, is_long: bool) -> dict[str, Any] | None:
+    """Detect condition (a): closed 1D directional Marubozu candle with Vol > 1.3x."""
+    if not s1d:
+        return None
+    candles = [c for c in _get_tf_candles(s1d, limit=24) if c.get("is_closed", True)]
+    vol_r = _get_tf_field(s1d, "vol_ratio")
+    pattern = str(_get_tf_field(s1d, "candle_pattern", "") or "")
+
+    if candles:
+        last = candles[-1]
+        o_p, h_p, l_p, c_p = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
+        rng = h_p - l_p
+        if rng <= 0:
+            return None
+        body = abs(c_p - o_p)
+        body_ratio = body / rng
+        upper_wick = h_p - max(o_p, c_p)
+        lower_wick = min(o_p, c_p) - l_p
+        dir_ok = (c_p > o_p) if is_long else (c_p < o_p)
+        opp_wick = lower_wick if is_long else upper_wick
+        is_marubozu = dir_ok and body_ratio >= 0.78 and (opp_wick <= rng * 0.14) and (upper_wick <= rng * 0.18 and lower_wick <= rng * 0.18)
+
+        last_vol = float(last.get("volume") or 0.0)
+        prior_vols = [float(c.get("volume") or 0.0) for c in candles[-21:-1] if float(c.get("volume") or 0.0) > 0]
+        candle_vol_ratio: float | None = None
+        if last_vol > 0 and prior_vols:
+            avg_v = sum(prior_vols) / len(prior_vols)
+            if avg_v > 0:
+                candle_vol_ratio = last_vol / avg_v
+        eff_vol = candle_vol_ratio if candle_vol_ratio is not None else (float(vol_r) if vol_r is not None else None)
+        if is_marubozu and eff_vol is not None and eff_vol > 1.30:
+            return {
+                "code": "MARUBOZU_1D_VOL13",
+                "label": f"1D Marubozu Vol {eff_vol:.2f}x (>1.3x)",
+                "vol_ratio": round(eff_vol, 2),
+                "body_ratio": round(body_ratio, 2),
+                "close": c_p,
+            }
+        return None
+
+    # Fallback when candle array wasn't attached (snapshot summary fields only)
+    expected = ("Marubozu Bull", "Strong Bull") if is_long else ("Marubozu Bear", "Strong Bear")
+    if any(p in pattern for p in expected) and vol_r is not None and float(vol_r) > 1.30:
+        return {
+            "code": "MARUBOZU_1D_VOL13",
+            "label": f"1D Marubozu Vol {float(vol_r):.2f}x (>1.3x)",
+            "vol_ratio": round(float(vol_r), 2),
+            "body_ratio": 0.80,
+            "close": float(_get_tf_field(s1d, "last_closed_close") or _get_tf_field(s1d, "close") or 0.0),
+        }
+    return None
+
+
+def detect_4h_booster_cluster(s4h: Any, is_long: bool) -> dict[str, Any] | None:
+    """Detect condition (b): 4H Bullish SFP (for Long) or 4H Shooting Star (for Short)."""
+    if not s4h:
+        return None
+    candles = [c for c in _get_tf_candles(s4h, limit=22) if c.get("is_closed", True)]
+    pattern = str(_get_tf_field(s4h, "candle_pattern", "") or "")
+
+    if is_long:
+        if len(candles) >= 8:
+            last = candles[-1]
+            prior = candles[-16:-1]
+            prior_low = min(float(c["low"]) for c in prior)
+            o_p, h_p, l_p, c_p = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
+            body = max(abs(c_p - o_p), c_p * 0.0005)
+            lower_wick = min(o_p, c_p) - l_p
+            if prior_low > 0 and (prior_low * 0.975 <= l_p < prior_low * 0.999) and c_p > prior_low:
+                if lower_wick >= body or c_p > o_p:
+                    return {
+                        "code": "BULLISH_SFP_4H",
+                        "label": f"4H Bullish SFP (quét đáy {prior_low:.2f} -> đóng {c_p:.2f})",
+                        "close": c_p,
+                    }
+        return None
+
+    # Short -> 4H Shooting Star (upper rejection wick >= max(1.8x body, 50% range))
+    if candles:
+        last = candles[-1]
+        o_p, h_p, l_p, c_p = float(last["open"]), float(last["high"]), float(last["low"]), float(last["close"])
+        rng = h_p - l_p
+        if rng > 0:
+            body = abs(c_p - o_p)
+            upper_wick = h_p - max(o_p, c_p)
+            lower_wick = min(o_p, c_p) - l_p
+            if upper_wick >= max(body * 1.8, rng * 0.50) and lower_wick <= rng * 0.28:
+                return {
+                    "code": "SHOOTING_STAR_4H",
+                    "label": f"4H Shooting Star (rút đầu {h_p:.2f} -> đóng {c_p:.2f})",
+                    "close": c_p,
+                }
+        return None
+
+    if "Shooting Star" in pattern or "Bearish Pinbar" in pattern:
+        return {
+            "code": "SHOOTING_STAR_4H",
+            "label": f"4H {pattern}",
+            "close": float(_get_tf_field(s4h, "last_closed_close") or _get_tf_field(s4h, "close") or 0.0),
+        }
+    return None
+
+
+def evaluate_trend_ema_scale_in(
+    all_orders: list[dict[str, Any]],
+    tf_maps: dict[str, dict[str, Any]],
+    live_prices: dict[str, float],
+    open_heat_usd: float = 0.0,
+    max_heat_usd: float = 1000.0,
+) -> list[dict[str, Any]]:
+    """Propose the 40% Booster add-on when an open 60% Core TREND_EMA_1D order gets (a) 1D Marubozu Vol>1.3x or (b) 4H Shooting Star / Bullish SFP."""
+    proposals: list[dict[str, Any]] = []
+    # Find symbols/directions that already hold [BOOSTER_40]
+    already_boosted: set[tuple[str, bool]] = set()
+    for o in all_orders:
+        if o.get("status") not in {"Đang mở", "Chờ khớp"}:
+            continue
+        blob = f"{o.get('direction') or ''} {o.get('note') or ''}".upper()
+        if "BOOSTER_40" in blob or "40% BOOSTER" in blob or "[BOOSTER]" in blob:
+            sym = str(o.get("symbol") or "").upper()
+            is_short = "short" in str(o.get("direction") or "").lower()
+            already_boosted.add((sym, not is_short))
+
+    projected_heat = float(open_heat_usd)
+    seen_core: set[tuple[str, bool]] = set()
+    for o in all_orders:
+        if o.get("status") != "Đang mở":
+            continue
+        strat = str(o.get("strategy") or "").strip().upper()
+        if strat != "TREND_EMA_1D":
+            continue
+        blob = f"{o.get('direction') or ''} {o.get('note') or ''}".upper()
+        if "CORE_60" not in blob and "60% CORE" not in blob:
+            continue
+        sym = str(o.get("symbol") or "").upper()
+        is_long = "short" not in str(o.get("direction") or "").lower()
+        key = (sym, is_long)
+        if key in already_boosted or key in seen_core:
+            continue
+        seen_core.add(key)
+
+        tf_map = tf_maps.get(sym) or {}
+        booster = detect_1d_marubozu_booster(tf_map.get("1D"), is_long) or detect_4h_booster_cluster(tf_map.get("4H"), is_long)
+        if not booster:
+            continue
+
+        live = float(live_prices.get(sym) or 0.0)
+        entry_core = float(o.get("entry") or 0.0)
+        sl = float(o.get("sl") or 0.0)
+        core_cap = float(o.get("capital_usd") or 0.0)
+        if live <= 0 or entry_core <= 0 or sl <= 0 or core_cap <= 0:
+            continue
+        if abs(live - entry_core) / entry_core > 0.04:
+            continue
+
+        # Core is 60% of total position, Booster adds the remaining 40% (2/3 of Core notional)
+        dec = 0 if sym == "FPT" else 2
+        sl_ratio = abs(live - sl) / live
+        if sl_ratio <= 0.003:
+            continue
+        booster_cap = round(core_cap * (40.0 / 60.0), 2)
+        max_total_cap = STRATEGY_MAX_NOTIONAL_10K.get("TREND_EMA_1D", 3500.0)
+        if core_cap + booster_cap > max_total_cap:
+            booster_cap = round(max(0.0, max_total_cap - core_cap), 2)
+        if booster_cap < 100.0:
+            continue
+        booster_risk = round(booster_cap * sl_ratio, 2)
+        if projected_heat + booster_risk > float(max_heat_usd):
+            continue
+
+        sl_pct_new = round(sl_ratio * 100.0, 2)
+        tp1 = round(live * (1.0 + 1.5 * sl_ratio) if is_long else live * (1.0 - 1.5 * sl_ratio), dec)
+        tp2 = round(live * (1.0 + 5.5 * sl_ratio) if is_long else live * (1.0 - 5.5 * sl_ratio), dec)
+        proposals.append(
+            {
+                "core_order_id": int(o["id"]),
+                "symbol": sym,
+                "is_long": is_long,
+                "direction": "Long" if is_long else "Short",
+                "timeframe": "1D",
+                "entry": round(live, dec),
+                "sl": round(sl, dec),
+                "sl_pct": sl_pct_new,
+                "tp1": tp1,
+                "tp2": tp2,
+                "capital_usd": booster_cap,
+                "risk_usd": booster_risk,
+                "booster_code": booster["code"],
+                "booster_label": booster["label"],
+            }
+        )
+        projected_heat += booster_risk
+        already_boosted.add(key)
+
+    return proposals
+
+
 def evaluate_open_soft_sl(
     active_orders: list[ActiveOrderStatus],
     filter_map: dict[str, AssetFilterReport],
@@ -1673,14 +1882,17 @@ def _detect_trend_ema_1d_signal(
     atr_1d = _get_tf_field(s1d, "atr_pct") or summary.atr_4h_pct
     s1w = tf_map.get("1W")
     w_trama = str(_get_tf_field(s1w, "trama_state", "") or "")
+    s4h = tf_map.get("4H")
 
     if live_price > e20 > e50 and trama_1d_st != "Dưới TRAMA (Giảm)":
         if pct_e20 is not None and float(pct_e20) > 6.5:
             return None
-        conf = 85 + (4 if "Trên TRAMA" in trama_1d_st else 0) + (3 if "Trên TRAMA" in w_trama else 0)
+        booster = detect_1d_marubozu_booster(s1d, True) or detect_4h_booster_cluster(s4h, True)
+        conf = 85 + (4 if "Trên TRAMA" in trama_1d_st else 0) + (3 if "Trên TRAMA" in w_trama else 0) + (3 if booster else 0)
         sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
             live_price, True, atr_1d, risk_usd, dec, min_sl_pct=4.0, tp1_r_mult=1.5, tp2_r_mult=5.5
         )
+        booster_note = f" · Cụm nến 40% sẵn sàng: {booster['label']}" if booster else " · Chia lớp: 60% Core -> nạp 40% khi có 1D Marubozu Vol>1.3x / 4H Bullish SFP"
         return {
             "strategy": "TREND_EMA_1D",
             "label": "6. Trend EMA20/50 1D (Chủ lực)",
@@ -1695,18 +1907,23 @@ def _detect_trend_ema_1d_signal(
             "tp2": tp2,
             "capital_usd": cap,
             "risk_usd": risk_usd,
-            "confidence": min(95, conf),
+            "entry_core_pct": 60,
+            "entry_booster_pct": 40,
+            "candle_booster": booster,
+            "confidence": min(96, conf),
             "regime": f"EMA20>50 1D (ADX {adx_1d:.0f})",
-            "reason": f"Xu hướng tăng 1D chuẩn EMA20 ({e20:.{dec}f}) > EMA50 ({e50:.{dec}f}) + TRAMA ({trama_1d_st or 'OK'})",
+            "reason": f"Xu hướng tăng 1D chuẩn EMA20 ({e20:.{dec}f}) > EMA50 ({e50:.{dec}f}) + TRAMA ({trama_1d_st or 'OK'}){booster_note}",
         }
 
     if live_price < e20 < e50 and trama_1d_st != "Trên TRAMA (Tăng)":
         if pct_e20 is not None and float(pct_e20) < -6.5:
             return None
-        conf = 85 + (4 if "Dưới TRAMA" in trama_1d_st else 0) + (3 if "Dưới TRAMA" in w_trama else 0)
+        booster = detect_1d_marubozu_booster(s1d, False) or detect_4h_booster_cluster(s4h, False)
+        conf = 85 + (4 if "Dưới TRAMA" in trama_1d_st else 0) + (3 if "Dưới TRAMA" in w_trama else 0) + (3 if booster else 0)
         sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
             live_price, False, atr_1d, risk_usd, dec, min_sl_pct=4.0, tp1_r_mult=1.5, tp2_r_mult=5.5
         )
+        booster_note = f" · Cụm nến 40% sẵn sàng: {booster['label']}" if booster else " · Chia lớp: 60% Core -> nạp 40% khi có 1D Marubozu Vol>1.3x / 4H Shooting Star"
         return {
             "strategy": "TREND_EMA_1D",
             "label": "6. Trend EMA20/50 1D (Chủ lực)",
@@ -1721,9 +1938,12 @@ def _detect_trend_ema_1d_signal(
             "tp2": tp2,
             "capital_usd": cap,
             "risk_usd": risk_usd,
-            "confidence": min(95, conf),
+            "entry_core_pct": 60,
+            "entry_booster_pct": 40,
+            "candle_booster": booster,
+            "confidence": min(96, conf),
             "regime": f"EMA20<50 1D (ADX {adx_1d:.0f})",
-            "reason": f"Xu hướng giảm 1D chuẩn EMA20 ({e20:.{dec}f}) < EMA50 ({e50:.{dec}f}) + TRAMA ({trama_1d_st or 'OK'})",
+            "reason": f"Xu hướng giảm 1D chuẩn EMA20 ({e20:.{dec}f}) < EMA50 ({e50:.{dec}f}) + TRAMA ({trama_1d_st or 'OK'}){booster_note}",
         }
     return None
 
@@ -1977,6 +2197,14 @@ def build_bot_insight(
         risk_usd=min(gov.effective_4h_risk_usd, 50.0) if gov.downscaled_to_50 else gov.effective_4h_risk_usd,
     )
 
+    scale_in_watch = evaluate_trend_ema_scale_in(
+        all_orders=all_orders,
+        tf_maps=tf_maps,
+        live_prices=live_prices,
+        open_heat_usd=gov.open_heat_usd,
+        max_heat_usd=gov.max_heat_usd,
+    )
+
     return {
         "governance": {
             **asdict(gov),
@@ -1988,6 +2216,7 @@ def build_bot_insight(
         "soft_sl_warnings": soft_sl_warnings,
         "active_guards": active_guards[:8],
         "five_strategy_signals": five_signals[:16],
+        "candle_scale_in_watch": scale_in_watch,
     }
 
 

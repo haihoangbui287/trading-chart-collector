@@ -304,6 +304,8 @@ def detect_candle_pattern(curr: pd.Series, prev: pd.Series | None) -> str:
         return "Shooting Star (Rút đầu)"
     if body_ratio <= 0.12:
         return "Doji"
+    if body_ratio >= 0.80 and upper_wick <= rng * 0.12 and lower_wick <= rng * 0.12:
+        return "Marubozu Bull" if c > o else "Marubozu Bear"
     if body_ratio >= 0.72:
         return "Strong Bull" if c > o else "Strong Bear"
     return "Bull Candle" if c > o else "Bear Candle"

@@ -74,6 +74,12 @@ class TestTechnicalIndicators(unittest.TestCase):
         pinbar = pd.Series({"open": 100.0, "high": 101.0, "low": 90.0, "close": 100.8})
         self.assertEqual(detect_candle_pattern(pinbar, None), "Pinbar Bull (Rút chân)")
 
+        maru_bull = pd.Series({"open": 100.0, "high": 110.2, "low": 99.8, "close": 109.8})
+        self.assertEqual(detect_candle_pattern(maru_bull, None), "Marubozu Bull")
+
+        maru_bear = pd.Series({"open": 110.0, "high": 110.2, "low": 99.8, "close": 100.2})
+        self.assertEqual(detect_candle_pattern(maru_bear, None), "Marubozu Bear")
+
     def test_analyze_series_bullish_uptrend_and_zero_volume_safe(self) -> None:
         df = _make_trend_df(240, start_price=100.0, step=0.4)
         df["volume"] = 0.0  # Simulate macro index like US10Y/DXY with zero volume

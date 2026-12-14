@@ -1364,6 +1364,108 @@ class TestTelegramAndWeb(unittest.TestCase):
             st_restored.restore_state(exported["orders"], settings=exported["settings"], only_if_empty=True)
             self.assertEqual(st_restored.get_settings()["yearend_2026_sent"], sent_ts)
 
+    def test_trend_ema_60_core_and_40_candle_cluster_scale_in(self) -> None:
+        from src.web.bot_strategy import (
+            detect_1d_marubozu_booster,
+            detect_4h_booster_cluster,
+            evaluate_trend_ema_scale_in,
+        )
+
+        # (a) 1D Marubozu Vol > 1.3x detector (Bull & Bear)
+        base_1d = [
+            {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.2, "volume": 100.0, "is_closed": True}
+            for _ in range(15)
+        ]
+        maru_bull_1d = {
+            "close": 110.0,
+            "candles": base_1d + [{"open": 100.2, "high": 110.1, "low": 100.0, "close": 109.9, "volume": 160.0, "is_closed": True}],
+        }
+        res_bull = detect_1d_marubozu_booster(maru_bull_1d, is_long=True)
+        self.assertIsNotNone(res_bull)
+        self.assertEqual(res_bull["code"], "MARUBOZU_1D_VOL13")
+        self.assertGreater(res_bull["vol_ratio"], 1.3)
+        self.assertIsNone(detect_1d_marubozu_booster(maru_bull_1d, is_long=False))
+
+        maru_low_vol = {
+            "close": 110.0,
+            "candles": base_1d + [{"open": 100.2, "high": 110.1, "low": 100.0, "close": 109.9, "volume": 110.0, "is_closed": True}],
+        }
+        self.assertIsNone(detect_1d_marubozu_booster(maru_low_vol, is_long=True))
+
+        # (b1) 4H Bullish SFP for Long
+        candles_4h_sfp = [
+            {"open": 101.0, "high": 102.0, "low": 100.0, "close": 101.2, "volume": 50.0, "is_closed": True}
+            for _ in range(14)
+        ] + [
+            {"open": 100.4, "high": 101.6, "low": 98.8, "close": 101.4, "volume": 80.0, "is_closed": True}
+        ]
+        sfp_res = detect_4h_booster_cluster({"candles": candles_4h_sfp}, is_long=True)
+        self.assertIsNotNone(sfp_res)
+        self.assertEqual(sfp_res["code"], "BULLISH_SFP_4H")
+        self.assertIsNone(detect_4h_booster_cluster({"candles": candles_4h_sfp}, is_long=False))
+
+        # (b2) 4H Shooting Star for Short
+        candles_4h_star = [
+            {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "volume": 50.0, "is_closed": True}
+            for _ in range(10)
+        ] + [
+            {"open": 100.5, "high": 106.0, "low": 99.8, "close": 100.0, "volume": 80.0, "is_closed": True}
+        ]
+        star_res = detect_4h_booster_cluster({"candles": candles_4h_star}, is_long=False)
+        self.assertIsNotNone(star_res)
+        self.assertEqual(star_res["code"], "SHOOTING_STAR_4H")
+        self.assertIsNone(detect_4h_booster_cluster({"candles": candles_4h_star}, is_long=True))
+
+        # End-to-end 60% Core auto-open -> 40% Booster scale-in in MarketStateService
+        with tempfile.TemporaryDirectory() as tmp:
+            st = OrdersStore(db_path=Path(tmp) / "scale.db")
+            st.update_settings({"auto_five_strategies": True})
+            with patch("src.web.state.CACHE_PATH", Path(tmp) / "none.json"):
+                svc = MarketStateService(config=load_config(), orders_store=st, enable_background=False)
+            svc.telegram = MagicMock(spec=TelegramNotifier)
+            svc.telegram.is_configured = True
+            svc.updated_at_local = datetime.now(ZoneInfo(svc.config.timezone)).strftime("%Y-%m-%d %H:%M:%S")
+
+            # Seed an open 60% Core TREND_EMA_1D Short order (e.g., $2100 = 60% of $3500 max cap)
+            core_order = st.create_order(
+                {
+                    "symbol": "BTC",
+                    "timeframe": "1D",
+                    "direction": "Short / [TREND_EMA_1D · 60% Core]",
+                    "status": "Đang mở",
+                    "entry": 95000.0,
+                    "sl": 99000.0,
+                    "tp1": 89000.0,
+                    "tp2": 73000.0,
+                    "capital_usd": 2100.0,
+                    "note": "[TREND_EMA_1D | CORE_60] Bearish EMA20/50",
+                    "is_auto": True,
+                    "strategy": "TREND_EMA_1D",
+                }
+            )
+            svc.live_prices = {"BTC": 94800.0}
+            svc.asset_snapshots = {
+                "BTC": {
+                    "1D": {"candles": base_1d},  # No Marubozu yet
+                    "4H": {"candles": candles_4h_star},  # 4H Shooting Star triggers condition (b)!
+                }
+            }
+            events = svc._process_auto_trades()
+            scale_events = [e for e in events if e.get("event_type") == "AUTO_SCALE_IN_40"]
+            self.assertEqual(len(scale_events), 1)
+            all_orders = st.list_orders()
+            self.assertEqual(len(all_orders), 2)
+            booster_orders = [o for o in all_orders if "BOOSTER_40" in (o.get("note") or "")]
+            self.assertEqual(len(booster_orders), 1)
+            self.assertAlmostEqual(float(booster_orders[0]["capital_usd"]), 1400.0, places=2)
+            self.assertIn("40% Booster", booster_orders[0]["direction"])
+
+            # Idempotent: calling _process_auto_trades again must NOT duplicate BOOSTER_40
+            events2 = svc._process_auto_trades()
+            self.assertEqual([e for e in events2 if e.get("event_type") == "AUTO_SCALE_IN_40"], [])
+            self.assertEqual(len(st.list_orders()), 2)
+            self.assertIsNotNone(core_order["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

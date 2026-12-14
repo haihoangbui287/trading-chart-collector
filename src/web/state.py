@@ -54,6 +54,7 @@ from src.web.bot_strategy import (
     evaluate_open_trend_trailing,
     evaluate_pending_trailing,
     evaluate_symbol_tactic_gate,
+    evaluate_trend_ema_scale_in,
     get_max_portfolio_heat_usd,
     get_symbol_strategy_profile,
     scan_five_strategies,
@@ -502,6 +503,7 @@ class MarketStateService:
             "AUTO_SIGNAL_FIVE": "🎯 <b>BOT 5 PHƯƠNG THỨC MỞ LỆNH</b>",
             "AUTO_TRAIL_PENDING": "🧲 <b>TỰ ĐỘNG DỜI LỆNH CHỜ (EMA7 4H)</b>",
             "AUTO_TRAIL_TREND_SL": "📈 <b>TỰ ĐỘNG TRAILING SL XU HƯỚNG (1D)</b>",
+            "AUTO_SCALE_IN_40": "🔥 <b>NẠP NỐT 40% CỤM NẾN [TREND 1D]</b>",
             "AUTO_SOFT_SL": "🛡️ <b>TỰ ĐỘNG ĐÓNG LỆNH SOFT SL</b>",
             "SOFT_SL_WARNING": "⚠️ <b>CẢNH BÁO SOFT SL CHỦ ĐỘNG</b>",
             "SPOT_DCA_ALERT": "💎 <b>CẢNH BÁO MUA SPOT DCA BTC</b>",
@@ -789,6 +791,61 @@ class MarketStateService:
                 if trailed:
                     events.append(trailed)
 
+            if settings.get("auto_five_strategies", True):
+                cur_orders = self.orders_store.list_orders()
+                cur_heat = 0.0
+                for _o in cur_orders:
+                    if _o.get("status") != "Đang mở":
+                        continue
+                    _cap = float(_o.get("capital_usd") or 0.0)
+                    _ent = float(_o.get("entry") or 0.0)
+                    _sl = float(_o.get("sl") or 0.0)
+                    if _cap > 0 and _ent > 0 and _sl > 0:
+                        cur_heat += _cap * abs(_ent - _sl) / _ent
+                max_heat = get_max_portfolio_heat_usd()
+                scale_proposals = evaluate_trend_ema_scale_in(
+                    cur_orders,
+                    trend_tf_maps,
+                    prices_copy,
+                    open_heat_usd=cur_heat,
+                    max_heat_usd=max_heat,
+                )
+                for p in scale_proposals:
+                    dec = 0 if p["symbol"] == "FPT" else 2
+                    scale_order = self.orders_store.create_order(
+                        {
+                            "symbol": p["symbol"],
+                            "timeframe": p.get("timeframe", "1D"),
+                            "direction": f"{p['direction']} / [TREND_EMA_1D · 40% Booster]",
+                            "status": "Đang mở",
+                            "entry": p["entry"],
+                            "sl": p["sl"],
+                            "tp1": p["tp1"],
+                            "tp2": p["tp2"],
+                            "capital_usd": p["capital_usd"],
+                            "note": (
+                                f"[TREND_EMA_1D | BOOSTER_40 | Nạp nốt 40% từ Core #{p['core_order_id']} | "
+                                f"Risk ${p['risk_usd']:.0f}/$10k] {p['booster_label']} | "
+                                f"SL {p['sl_pct']:.1f}% (>=1.8x ATR), TP1=1.5R (50%+BE), TP2=5.5R Trailing"
+                            ),
+                            "is_auto": True,
+                            "strategy": "TREND_EMA_1D",
+                        }
+                    )
+                    scale_ev = self.orders_store.record_execution_event(
+                        order_id=int(scale_order["id"]),
+                        symbol=p["symbol"],
+                        event_type="AUTO_SCALE_IN_40",
+                        price=p["entry"],
+                        pnl_usd=None,
+                        detail=(
+                            f"[TREND_EMA_1D · Nạp nốt 40% Booster từ Core #{p['core_order_id']}] "
+                            f"{p['direction']} @ {p['entry']:.{dec}f} | Cụm nến: {p['booster_label']} | "
+                            f"SL {p['sl']:.{dec}f} | TP1 {p['tp1']:.{dec}f} | Risk +${p['risk_usd']:.0f}"
+                        ),
+                    )
+                    events.append(scale_ev)
+
             if events:
                 with self._lock:
                     self._version += 1
@@ -910,7 +967,16 @@ class MarketStateService:
                 if st_code not in {"SFP", "MEAN_REV", "ORDERFLOW"} and ((not is_long and flt.block_short) or (is_long and flt.block_long_chase)):
                     continue
                 sig_risk = float(sig.get("risk_usd") or strat_risk)
-                if open_risk + sig_risk > gov.max_heat_usd:
+                is_core_split = st_code == "TREND_EMA_1D"
+                eff_risk = round(sig_risk * 0.60, 2) if is_core_split else sig_risk
+                eff_cap = round(float(sig["capital_usd"]) * 0.60, 2) if is_core_split else float(sig["capital_usd"])
+                eff_dir = f"{sig['direction']} / [TREND_EMA_1D · 60% Core]" if is_core_split else f"{sig['direction']} / [{st_code}]"
+                core_tag = (
+                    " | [CORE_60: Vào 60% khi đóng 1D EMA20/50, chờ nạp 40% nếu có 1D Marubozu Vol>1.3x hoặc 4H Shooting Star/Bullish SFP]"
+                    if is_core_split
+                    else ""
+                )
+                if open_risk + eff_risk > gov.max_heat_usd:
                     continue
                 live_p = float(prices_copy.get(sym) or 0.0)
                 if live_p > 0 and abs(float(sig["entry"]) - live_p) / live_p > 0.015:
@@ -928,16 +994,17 @@ class MarketStateService:
                     {
                         "symbol": sym,
                         "timeframe": sig["timeframe"],
-                        "direction": f"{sig['direction']} / [{st_code}]",
+                        "direction": eff_dir,
                         "status": "Đang mở",
                         "entry": sig["entry"],
                         "sl": sig["sl"],
                         "tp1": sig["tp1"],
                         "tp2": sig["tp2"],
-                        "capital_usd": sig["capital_usd"],
+                        "capital_usd": eff_cap,
                         "note": (
-                            f"[{st_code} | Khung sử dụng: {tf_note} | Risk ${sig_risk:.0f}/$10k] {sig['label']} | "
+                            f"[{st_code} | Khung sử dụng: {tf_note} | Risk ${eff_risk:.0f}/$10k] {sig['label']} | "
                             f"{sig['reason']} | SL {sig['sl_pct']:.1f}% (>=1.8x ATR), {tp1_lbl}"
+                            + core_tag
                             + (f" | [Chiến thuật mã: {tactic_txt}]" if tactic_txt else "")
                         ),
                         "is_auto": True,
@@ -951,8 +1018,8 @@ class MarketStateService:
                     price=sig["entry"],
                     pnl_usd=None,
                     detail=(
-                        f"[{st_code} · {tf_note}] {sig['direction']} @ {sig['entry']:.{dec}f} | "
-                        f"SL {sig['sl']:.{dec}f} ({sig['sl_pct']:.1f}%) | TP1 {sig['tp1']:.{dec}f} | Risk ${sig_risk:.0f} | {sig['reason']}"
+                        f"[{st_code}{' · 60% Core' if is_core_split else ''} · {tf_note}] {sig['direction']} @ {sig['entry']:.{dec}f} | "
+                        f"SL {sig['sl']:.{dec}f} ({sig['sl_pct']:.1f}%) | TP1 {sig['tp1']:.{dec}f} | Risk ${eff_risk:.0f} | {sig['reason']}"
                     ),
                 )
                 created_events.append(ev)
@@ -961,7 +1028,7 @@ class MarketStateService:
                 strat_counts[st_code] = strat_counts.get(st_code, 0) + 1
                 if sym in CORRELATED_CRYPTO_BASKET:
                     corr_dirs.add(dir_key)
-                open_risk += sig_risk
+                open_risk += eff_risk
 
         # Note: Legacy standalone MULTI_TF_4H & SHORT_15M_1H bots are retired;
         # timeframes (15M/30M/1H, 4H, 1D, 1W, 1M) are scanned inside the 5 core methods above.

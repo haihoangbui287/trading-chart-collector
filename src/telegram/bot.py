@@ -289,6 +289,12 @@ def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) 
         lines.append(f"\n💎 <b>Spot DCA BTC:</b> {_esc(dca['message'])}")
     if guards:
         lines.append("\n🛡️ <b>Bộ lọc kích hoạt:</b> " + ", ".join(f"{g['symbol']}" for g in guards[:6]))
+    scale_watch = bot_insight.get("candle_scale_in_watch") or []
+    if scale_watch:
+        lines.append("\n🕯️ <b>Theo dõi nạp 40% cụm nến (Core 60%):</b>")
+        for w in scale_watch[:4]:
+            st_lbl = f"🔥 ĐẠT: {w['trigger_label']}" if w.get("triggered") else "⏳ Chờ 1D Marubozu Vol>1.3x / 4H Cluster"
+            lines.append(f"  • <code>{w['symbol']}</code> ({w['direction']}): {st_lbl}")
     five = bot_insight.get("five_strategy_signals") or []
     if five:
         lines.append("\n⚡ <b>Tín hiệu 7 phương thức tối ưu đang khớp điều kiện:</b>")

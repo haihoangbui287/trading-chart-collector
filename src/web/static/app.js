@@ -713,13 +713,20 @@ function renderOrdersAndHeat() {
     const fiveHtml = five.length
       ? `<div class="brain-row"><strong>Tín hiệu 7 phương thức tối ưu (${five.length}):</strong><div>${five.slice(0, 5).map((s) => `${strategyBadgeHtml(s.strategy)} <span class="mono">${escapeHtml(s.symbol)} ${escapeHtml(s.direction)} <span class="muted">[${escapeHtml(s.timeframe_note || formatTimeframeNoteClient(s.timeframe))} · Risk $${fmtNum(s.risk_usd || 100, 0)}]</span></span>`).join(" ")}</div></div>`
       : `<div class="brain-row muted">7 phương thức ($10k): Đang quét 1D/4H/1H tìm setup đạt chuẩn...</div>`;
+    const scaleWatch = bi.candle_scale_in_watch || [];
+    const scaleHtml = scaleWatch.length
+      ? `<div class="brain-row"><strong>Nạp 60% Core → 40% Cụm nến (${scaleWatch.length}):</strong><div>${scaleWatch.slice(0, 4).map((w) => {
+          const stText = w.triggered ? `🔥 ${escapeHtml(w.trigger_label)}` : "⏳ Chờ 1D Marubozu >1.3x / 4H SFP·ShootingStar";
+          return `<span class="badge ${w.triggered ? "badge-bull" : "badge-amber"}">${escapeHtml(w.symbol)} ${escapeHtml(w.direction)}: ${stText}</span>`;
+        }).join(" ")}</div></div>`
+      : "";
 
     brainEl.innerHTML = `
       <div class="brain-badges">
         <span class="badge ${riskCls}">Risk 4H: $${fmtNum(gov.effective_4h_risk_usd || 100, 0)}</span>
         <span class="badge ${cbCls}">${gov.circuit_breaker_active ? "Ngắt mạch 24h (" + gov.consecutive_losses_today + " SL)" : "Circuit: An toàn"}</span>
       </div>
-      ${pcHtml}${fiveHtml}${softHtml}${dcaHtml}${guardHtml}
+      ${pcHtml}${scaleHtml}${fiveHtml}${softHtml}${dcaHtml}${guardHtml}
     `;
   }
 
@@ -1010,6 +1017,7 @@ function renderJournalTab(evaluatedActive) {
       AUTO_SIGNAL_FIVE: ["Bot 5PP mở", "badge-bull"],
       AUTO_TRAIL_PENDING: ["Dời Limit EMA7", "badge-amber"],
       AUTO_TRAIL_TREND_SL: ["Trailing SL 1D", "badge-bull"],
+      AUTO_SCALE_IN_40: ["Nạp 40% Cụm nến", "badge-bull"],
       SOFT_SL_WARNING: ["Cảnh báo Soft SL", "badge-bear"],
       SPOT_DCA_ALERT: ["Spot DCA BTC", "badge-bull"],
     };
