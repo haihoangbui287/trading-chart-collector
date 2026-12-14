@@ -968,9 +968,14 @@ class MarketStateService:
                     continue
                 sig_risk = float(sig.get("risk_usd") or strat_risk)
                 is_core_split = st_code == "TREND_EMA_1D"
+                is_asym_short = is_core_split and float(sig.get("asym_scale") or 1.0) < 0.99
                 eff_risk = round(sig_risk * 0.60, 2) if is_core_split else sig_risk
                 eff_cap = round(float(sig["capital_usd"]) * 0.60, 2) if is_core_split else float(sig["capital_usd"])
-                eff_dir = f"{sig['direction']} / [TREND_EMA_1D · 60% Core]" if is_core_split else f"{sig['direction']} / [{st_code}]"
+                if is_core_split:
+                    dir_tag = "TREND_EMA_1D · Asym 50S · 60% Core" if is_asym_short else "TREND_EMA_1D · 60% Core"
+                    eff_dir = f"{sig['direction']} / [{dir_tag}]"
+                else:
+                    eff_dir = f"{sig['direction']} / [{st_code}]"
                 core_tag = (
                     " | [CORE_60: Vào 60% khi đóng 1D EMA20/50, chờ nạp 40% nếu có 1D Marubozu Vol>1.3x hoặc 4H Shooting Star/Bullish SFP]"
                     if is_core_split

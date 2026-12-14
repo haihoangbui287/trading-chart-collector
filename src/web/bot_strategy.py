@@ -68,14 +68,17 @@ STRATEGY_MAX_NOTIONAL_10K: dict[str, float] = {
 }
 
 DEFAULT_US_STOCK_PROFILE: dict[str, Any] = {
-    "preferred": ("TREND_EMA_1D", "DONCHIAN_1D", "PULLBACK"),
-    "blocked": ("SFP", "MEAN_REV"),
+    "preferred": ("PULLBACK", "DONCHIAN_1D"),
+    "blocked": ("TREND_EMA_1D", "SFP", "MEAN_REV"),
+    "block_short": True,
     "block_vcp_1d": True,
+    "dca_discount_pct": (15.0, 30.0),
     "require_htf_ema50_align": False,
     "rsi_oversold_block_short": 34.0,
     "pct_ema20_overextended_block_long": 6.5,
-    "note": "US Stock: Ưu tiên TREND_EMA_1D/DONCHIAN_1D/PULLBACK; chặn VCP 1D & Short đuổi RSI<=34",
+    "note": "US Stock (2017-26): Cấm TREND_EMA_1D & Cấm Short; chỉ đánh Long Pullback/4H VCP hoặc DCA chiết khấu 15%-30% từ đỉnh",
 }
+
 
 def _us_profile(note: str, require_htf_ema50_align: bool = False) -> dict[str, Any]:
     return {
@@ -90,74 +93,78 @@ SYMBOL_STRATEGY_PROFILES: dict[str, dict[str, Any]] = {
         "preferred": ("DONCHIAN_1D", "TREND_EMA_1D"),
         "blocked": ("PULLBACK", "SFP", "MEAN_REV"),
         "block_vcp_1d": False,
+        "asymmetric_short_scale": 0.5,
         "require_htf_ema50_align": False,
         "rsi_oversold_block_short": 32.0,
         "pct_ema20_overextended_block_long": 7.0,
-        "note": "BTC: Chủ lực DONCHIAN_1D (PF 4.68/Bear 1.66) & TREND_EMA_1D Trailing; chặn PULLBACK/SFP",
+        "note": "BTC (2017-26): Chủ lực DONCHIAN_1D + TREND_EMA_1D Asym 100L/50S ($297.7k · Calmar 0.76 · +Nến 60/40 có 4H)",
     },
     "ETH": {
         "preferred": ("TREND_EMA_1D", "PULLBACK"),
         "blocked": ("SFP", "MEAN_REV"),
         "block_vcp_1d": False,
+        "asymmetric_short_scale": 0.5,
         "require_htf_ema50_align": False,
         "rsi_oversold_block_short": 32.0,
         "pct_ema20_overextended_block_long": 7.0,
-        "note": "ETH: Chủ lực TREND_EMA_1D Trailing (PF 7.17 2026) + PULLBACK 4H",
+        "note": "ETH (2017-26): Ứng viên #2 tối ưu TREND_EMA_1D Asym 100L/50S ($423k · 21.7x B&H · MaxDD -48%)",
     },
     "SOL": {
-        "preferred": ("PULLBACK", "DONCHIAN_1D"),
+        "preferred": ("PULLBACK", "DONCHIAN_1D", "TREND_EMA_1D"),
         "blocked": ("SFP", "MEAN_REV"),
         "block_vcp_1d": False,
+        "asymmetric_short_scale": 0.5,
         "require_htf_ema50_align": False,
         "rsi_oversold_block_short": 33.0,
         "pct_ema20_overextended_block_long": 7.0,
-        "note": "SOL: Chủ lực PULLBACK 4H (PF 1.72 2026) + DONCHIAN_1D; cấm Short đuổi khi RSI 1D <= 33",
+        "note": "SOL (2020-26): EMA 1D Long ($1.68M) & Asym 100L/50S + Nến 60/40 có 4H (Calmar 1.88) + PULLBACK 4H",
     },
     "BNB": {
         "preferred": ("TREND_EMA_1D", "DONCHIAN_1D"),
         "blocked": ("PULLBACK", "VCP", "SFP", "MEAN_REV"),
         "block_vcp_1d": True,
+        "asymmetric_short_scale": 0.5,
         "require_htf_ema50_align": False,
         "rsi_oversold_block_short": 32.0,
         "pct_ema20_overextended_block_long": 7.0,
-        "note": "BNB: Chỉ đánh 1D (TREND_EMA_1D/DONCHIAN_1D PF > 2.0); chặn PULLBACK/VCP/SFP",
+        "note": "BNB (2017-26): Chỉ đánh 1D (TREND_EMA_1D Asym 100L/50S $760k / Calmar 0.97 + DONCHIAN_1D); chặn PULLBACK/VCP",
     },
-    # Bull Leaders / Defensive Trend (require 1D EMA50 alignment)
-    "V": _us_profile("V: Bull leader ổn định (ATR thấp) -> ưu tiên Long TREND_EMA_1D/PULLBACK", require_htf_ema50_align=True),
-    "HWM": _us_profile("HWM: Hàng không quốc phòng giữ trên EMA50 1D -> ưu tiên Long TREND_EMA_1D/PULLBACK", require_htf_ema50_align=True),
-    "LMT": _us_profile("LMT: Quốc phòng phòng thủ trên EMA50 1D -> ưu tiên Trend 1D/Pullback thuận xu hướng", require_htf_ema50_align=True),
-    "PANW": _us_profile("PANW: An ninh mạng giữ nền EMA50 1D -> ưu tiên Long TREND_EMA_1D/PULLBACK", require_htf_ema50_align=True),
-    "PLTR": _us_profile("PLTR: Momentum AI leader trên EMA50 1D -> chỉ đánh thuận xu hướng 1D, cấm Short ngược", require_htf_ema50_align=True),
-    "LLY": _us_profile("LLY: Y tế vốn hóa lớn trên EMA50 1D -> ưu tiên TREND_EMA_1D/PULLBACK, tránh Short ngược", require_htf_ema50_align=True),
-    "COST": _us_profile("COST: Bán lẻ phòng thủ bền vững trên EMA50 1D -> ưu tiên Pullback EMA20/Trend 1D", require_htf_ema50_align=True),
-    "WMT": _us_profile("WMT: Tiêu dùng thiết yếu trên EMA50 1D -> ưu tiên Long TREND_EMA_1D/PULLBACK", require_htf_ema50_align=True),
-    "BRK.B": _us_profile("BRK.B: Cấu trúc Bull 1D trên EMA50 -> cấm Short ngược xu hướng", require_htf_ema50_align=True),
-    # Bear / High-Beta / Oversold-Bounce Guard
-    "NVDA": _us_profile("NVDA: Bear 1D nhưng Dec 80% xanh -> cấm Short đuổi RSI<=34, ưu tiên Pullback EMA20"),
-    "AMD": _us_profile("AMD: Beta cao hay giật 2 chiều -> ưu tiên Pullback/Trend 1D, cấm Short đuổi RSI<=34"),
-    "MU": _us_profile("MU: Chu kỳ bộ nhớ biến động mạnh -> ưu tiên Trend 1D/Pullback, chặn VCP 1D nhiễu"),
-    "SNDK": _us_profile("SNDK: Cổ phiếu bộ nhớ biến động lớn -> ưu tiên TREND_EMA_1D/DONCHIAN_1D, cấm Short đuổi quá bán"),
-    "MRVL": _us_profile("MRVL: Bán dẫn beta cao -> ưu tiên Pullback EMA20/Trend 1D, cấm Short đuổi RSI<=34"),
-    "TSM": _us_profile("TSM: Foundry dẫn dắt -> ưu tiên Pullback 4H & Trend 1D, chặn VCP 1D gap"),
-    "ASML": _us_profile("ASML: Thiết bị bán dẫn hay gap phiên Mỹ -> ưu tiên Trend 1D/Pullback, chặn VCP 1D"),
-    "AMAT": _us_profile("AMAT: Thiết bị bán dẫn nhạy vĩ mô -> ưu tiên Pullback EMA20/Trend 1D, tránh Short đuổi quá bán"),
-    "ANET": _us_profile("ANET: Hạ tầng mạng AI biên độ rộng -> ưu tiên TREND_EMA_1D/PULLBACK, chặn VCP 1D"),
-    "AVGO": _us_profile("AVGO: Bán dẫn AI vốn hóa lớn -> ưu tiên TREND_EMA_1D/PULLBACK, cấm Short đuổi RSI<=34"),
-    "TSLA": _us_profile("TSLA: Biến động & Short Squeeze cực mạnh -> ưu tiên Trend 1D/Donchian, cấm Short đuổi RSI<=34"),
-    "CRWD": _us_profile("CRWD: An ninh mạng hay gap tin tức -> ưu tiên Pullback EMA20/Trend 1D, chặn VCP 1D"),
-    "COIN": _us_profile("COIN: Đồng pha Crypto Bear -> ưu tiên Pullback/Trend 1D"),
-    "GEV": _us_profile("GEV: Hạ tầng điện AI xu hướng mạnh -> ưu tiên TREND_EMA_1D/DONCHIAN_1D, tránh Short ngược"),
-    "VST": _us_profile("VST: Năng lượng điện AI biến động lớn -> ưu tiên Pullback/Trend 1D, chặn VCP 1D"),
-    "CEG": _us_profile("CEG: Năng lượng sạch beta cao -> ưu tiên Trend 1D/Pullback, cấm Short đuổi RSI<=34"),
-    "MSFT": _us_profile("MSFT: Big Tech giữ nền ổn định -> ưu tiên TREND_EMA_1D/PULLBACK, chặn VCP 1D"),
-    "GOOGL": _us_profile("GOOGL: Big Tech nhạy tin tức -> ưu tiên Pullback EMA20 & Trend 1D, cấm Short đuổi RSI<=34"),
-    "AAPL": _us_profile("AAPL: Bluechip thanh khoản cao -> ưu tiên TREND_EMA_1D/PULLBACK, tránh Short đuổi quá bán"),
-    "AMZN": _us_profile("AMZN: Thương mại & Cloud dẫn dắt -> ưu tiên Pullback EMA20/Trend 1D, chặn Long quá giãn"),
-    "META": _us_profile("META: Big Tech momentum -> ưu tiên TREND_EMA_1D/DONCHIAN_1D, tránh Short đuổi RSI<=34"),
-    "JPM": _us_profile("JPM: Ngân hàng lớn nhạy lãi suất -> ưu tiên Trend 1D/Pullback, cấm Short đuổi RSI<=34"),
-    "GS": _us_profile("GS: Tài chính đầu tư chu kỳ -> ưu tiên TREND_EMA_1D/PULLBACK, tránh VCP 1D gap"),
-    "UNH": _us_profile("UNH: Y tế hay hồi chữ V -> cấm Short đuổi RSI<=34, ưu tiên Pullback/Trend 1D"),
-    "XOM": _us_profile("XOM: Dầu khí chu kỳ hàng hóa -> ưu tiên DONCHIAN_1D/TREND_EMA_1D, chặn VCP 1D"),
+    # Bull Leaders / Defensive & Big Tech US Stocks (2017-26: Block TREND_EMA_1D & Block Short -> Long Pullback + DCA -15%..-30%)
+    "V": _us_profile("V (2017-26): Cấm Short/EMA 1D -> ưu tiên tích sản DCA -15%..-30% & Long Pullback EMA50", require_htf_ema50_align=True),
+    "HWM": _us_profile("HWM (2017-26): Cấm Short/EMA 1D -> giữ trend trên EMA50 1D (Long Pullback/DCA)", require_htf_ema50_align=True),
+    "LMT": _us_profile("LMT (2017-26): Quốc phòng phòng thủ -> chỉ Long Pullback & DCA chiết khấu -15%..-30%", require_htf_ema50_align=True),
+    "PANW": _us_profile("PANW (2017-26): An ninh mạng -> cấm Short/EMA 1D, chỉ Long Pullback & DCA chiết khấu", require_htf_ema50_align=True),
+    "PLTR": _us_profile("PLTR (2017-26): AI leader -> cấm Short, chỉ Long thuận EMA50 1D & DCA chiết khấu", require_htf_ema50_align=True),
+    "LLY": _us_profile("LLY (2017-26): Y tế vốn hóa lớn -> chỉ Long Pullback & DCA -15%..-30% từ đỉnh", require_htf_ema50_align=True),
+    "COST": _us_profile("COST (2017-26): Phòng thủ bền vững -> ưu tiên Buy & Hold / DCA -15%..-30% & Long Pullback", require_htf_ema50_align=True),
+    "WMT": _us_profile("WMT (2017-26): Tiêu dùng thiết yếu -> cấm Short/EMA 1D, chỉ Long & DCA chiết khấu", require_htf_ema50_align=True),
+    "BRK.B": _us_profile("BRK.B (2017-26): Tích sản giá trị trên EMA50 -> cấm Short, chỉ Long & DCA chiết khấu", require_htf_ema50_align=True),
+    # Bear / High-Beta US Equities & Tech (2017-26 proved EMA 1D & Short lose badly to Buy & Hold)
+    "NVDA": _us_profile("NVDA (2017-26: B&H $500k vs EMA $31k): Cấm Short & EMA 1D -> chỉ DCA -15%..-30% & Long Pullback"),
+    "AMD": _us_profile("AMD (2017-26): Cấm Short/EMA 1D -> tránh quét 2 đầu, chỉ DCA -15%..-30% & Long Pullback"),
+    "MU": _us_profile("MU (2017-26): Chu kỳ bộ nhớ -> cấm Short/EMA 1D, chỉ DCA vùng chiết khấu & Long Pullback"),
+    "SNDK": _us_profile("SNDK (2017-26): Biến động lớn -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Breakout"),
+    "MRVL": _us_profile("MRVL (2017-26): Bán dẫn beta cao -> cấm Short/EMA 1D, chỉ DCA chiết khấu & Long Pullback"),
+    "TSM": _us_profile("TSM (2017-26): Foundry dẫn dắt -> cấm Short/EMA 1D/VCP 1D; chỉ Long 4H & DCA -15%..-30%"),
+    "ASML": _us_profile("ASML (2017-26): Thiết bị bán dẫn hay gap -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "AMAT": _us_profile("AMAT (2017-26): Thiết bị bán dẫn -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "ANET": _us_profile("ANET (2017-26): Hạ tầng mạng AI -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "AVGO": _us_profile("AVGO (2017-26: B&H $203k vs Asym lỗ -1.4%): Cấm tuyệt đối Short & EMA 1D -> chỉ DCA -15%..-30%"),
+    "TSLA": _us_profile("TSLA (2017-26): Short Squeeze cực mạnh -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "CRWD": _us_profile("CRWD (2017-26): Hay gap tin tức -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "COIN": _us_profile("COIN (2017-26): Cổ phiếu Mỹ gắn Crypto -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "GEV": _us_profile("GEV (2017-26): Hạ tầng điện AI -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long thuận xu hướng"),
+    "VST": _us_profile("VST (2017-26): Năng lượng điện AI -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "CEG": _us_profile("CEG (2017-26): Năng lượng sạch -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "MSFT": _us_profile("MSFT (2017-26: B&H $75.8k vs Asym $16.2k): Cấm Short & EMA 1D -> chỉ DCA -15%..-30% & Long Pullback"),
+    "GOOGL": _us_profile("GOOGL (2017-26: B&H $62.4k vs Asym $37.7k): Cấm Short & EMA 1D -> chỉ DCA -15%..-30% & Long Pullback"),
+    "AAPL": _us_profile("AAPL (2017-26): Bluechip tăng trưởng bền -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "AMZN": _us_profile("AMZN (2017-26): Thương mại & Cloud -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "META": _us_profile("META (2017-26): Big Tech hồi chữ V -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "JPM": _us_profile("JPM (2017-26): Ngân hàng lớn -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "GS": _us_profile("GS (2017-26): Tài chính đầu tư -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "UNH": _us_profile("UNH (2017-26): Y tế hay hồi chữ V -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
+    "XOM": _us_profile("XOM (2017-26): Dầu khí chu kỳ -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Donchian/Pullback"),
     "FPT": {
         "preferred": ("TREND_EMA_1D", "DONCHIAN_1D"),
         "blocked": ("SFP", "MEAN_REV"),
@@ -183,10 +190,11 @@ def get_symbol_strategy_profile(symbol: str, category: str = "us_stock") -> dict
             "preferred": ("TREND_EMA_1D", "DONCHIAN_1D", "PULLBACK"),
             "blocked": ("SFP", "MEAN_REV"),
             "block_vcp_1d": False,
+            "asymmetric_short_scale": 0.5,
             "require_htf_ema50_align": False,
             "rsi_oversold_block_short": 32.0,
             "pct_ema20_overextended_block_long": 7.0,
-            "note": "Crypto: Ưu tiên TREND_EMA_1D/DONCHIAN_1D; chặn SFP/MEAN_REV",
+            "note": "Crypto: Ưu tiên TREND_EMA_1D (Asym 100L/50S) / DONCHIAN_1D; chặn SFP/MEAN_REV",
         }
     return dict(DEFAULT_US_STOCK_PROFILE)
 
@@ -205,6 +213,9 @@ def evaluate_symbol_tactic_gate(
     st = str(sig.get("strategy") or "").upper()
     tf = str(sig.get("timeframe") or "4H").upper()
     is_short = str(sig.get("direction") or "").upper().startswith("SHORT")
+
+    if is_short and profile.get("block_short"):
+        return False, f"{symbol}: Cấm Short cổ phiếu Mỹ (test 2017-26 thua nặng B&H -> chỉ DCA 15%-30% / Long Pullback)"
 
     if st == "VCP" and tf == "1D" and profile.get("block_vcp_1d"):
         return False, f"{symbol}: Chặn VCP 1D (gap nhiễu)"
@@ -258,7 +269,7 @@ PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
             "risk_per_trade_usd": 150.0,
             "max_positions": 4,
             "timeframe": "1D",
-            "backtest_note": "Sức mua $10k (<= $3.5k/lệnh) · TP2 5.5R + Trailing EMA20 1D · 2025-26: +$8,970 (PF 2.05)",
+            "backtest_note": "Sức mua $10k (<= $3.5k/Long, Short 50%) · Riêng Crypto Asym 100L/50S + Nến 60/40 (bắt buộc 4H) · Cấm US Stock (2017-26)",
         },
         {
             "tier": "Tier 2 · Động cơ 4H-1D (20%)",
@@ -349,7 +360,7 @@ PORTFOLIO_ALLOCATION_10K: dict[str, Any] = {
             "risk_per_trade_usd": 0.0,
             "max_positions": 0,
             "timeframe": "Spot <= $40,500",
-            "backtest_note": "Đệm gồng Cross/Isolated Margin tránh thanh lý & bắt đáy BTC 1x",
+            "backtest_note": "Đệm gồng Margin + DCA BTC (<= $40.5k) & Tích sản Cổ phiếu Mỹ vùng chiết khấu 15%-30% từ đỉnh (2017-26)",
         },
     ],
 }
@@ -882,6 +893,82 @@ def evaluate_btc_spot_dca(
             if weekly_rev
             else f"BTC ${btc_price:,.0f} — Chờ vùng Spot DCA từ $40,500 trở xuống"
         ),
+    }
+
+
+def evaluate_us_stock_dca_zones(
+    summaries: list[AssetSummary],
+    tf_maps: dict[str, dict[str, Any]],
+    live_prices: dict[str, float],
+) -> dict[str, Any]:
+    """Scan US equities for 15%-30%+ deep-discount DCA accumulation zones off 52W/cycle highs."""
+    active_zones: list[dict[str, Any]] = []
+    watchlist: list[dict[str, Any]] = []
+    scanned = 0
+    for s in summaries:
+        if s.category != "us_stock" or s.currency != "USD":
+            continue
+        price = float(live_prices.get(s.symbol) or s.current_price or 0.0)
+        if price <= 0:
+            continue
+        scanned += 1
+        tf_map = tf_maps.get(s.symbol) or {}
+        highs: list[float] = [price]
+        for tf, lim in (("1W", 52), ("1D", 48)):
+            snap = tf_map.get(tf)
+            for c in _get_tf_candles(snap, limit=lim):
+                if c.get("high") is not None:
+                    highs.append(float(c["high"]))
+            sh20 = _get_tf_field(snap, "swing_high_20")
+            if sh20:
+                highs.append(float(sh20))
+        cycle_peak = max(highs)
+        if cycle_peak <= 0 or cycle_peak <= price:
+            continue
+        discount_pct = round((cycle_peak - price) / cycle_peak * 100.0, 2)
+        if discount_pct < 10.0:
+            continue
+
+        s1d = tf_map.get("1D")
+        s4h = tf_map.get("4H")
+        p1d = str(_get_tf_field(s1d, "candle_pattern", "") or "")
+        p4h = str(_get_tf_field(s4h, "candle_pattern", "") or "")
+        rsi_1d = _get_tf_field(s1d, "rsi14")
+        confirmed_rev = (p1d in _REVERSAL_BULL_PATTERNS) or (p4h in _REVERSAL_BULL_PATTERNS) or (rsi_1d is not None and float(rsi_1d) <= 38.0)
+
+        entry_row = {
+            "symbol": s.symbol,
+            "price": round(price, 2),
+            "peak_52w": round(cycle_peak, 2),
+            "discount_pct": discount_pct,
+            "rsi_1d": round(float(rsi_1d), 1) if rsi_1d is not None else None,
+            "confirmed_reversal": confirmed_rev,
+        }
+        if discount_pct >= 25.0:
+            active_zones.append({**entry_row, "tier": "Bậc 3 (>=25%)", "alloc_pct": 35})
+        elif discount_pct >= 20.0:
+            active_zones.append({**entry_row, "tier": "Bậc 2 (20-25%)", "alloc_pct": 35})
+        elif discount_pct >= 15.0:
+            active_zones.append({**entry_row, "tier": "Bậc 1 (15-20%)", "alloc_pct": 30})
+        else:
+            watchlist.append({**entry_row, "tier": "Sắp chạm -15%", "alloc_pct": 0})
+
+    active_zones.sort(key=lambda r: r["discount_pct"], reverse=True)
+    watchlist.sort(key=lambda r: r["discount_pct"], reverse=True)
+    summary_note = (
+        f"{len(active_zones)} mã Mỹ trong vùng DCA (-15% đến -30%+ từ đỉnh)"
+        if active_zones
+        else (
+            f"Chưa có mã Mỹ chiết khấu >=15% ({len(watchlist)} mã đang giảm 10%-15%)"
+            if watchlist
+            else "Các mã Mỹ chưa vào vùng chiết khấu DCA 15%-30%"
+        )
+    )
+    return {
+        "active_zones": active_zones[:10],
+        "watchlist": watchlist[:6],
+        "scanned_count": scanned,
+        "summary_note": summary_note,
     }
 
 
@@ -1861,6 +1948,7 @@ def _detect_trend_ema_1d_signal(
     live_price: float,
     risk_usd: float,
     dec: int,
+    short_scale: float = 1.0,
 ) -> dict[str, Any] | None:
     """6. Daily Trend Following EMA20/EMA50 + TRAMA(99) (Binance 2025-2026 #1 Performer: +$6,407 / PF 2.05)."""
     s1d = tf_map.get("1D")
@@ -1920,9 +2008,12 @@ def _detect_trend_ema_1d_signal(
             return None
         booster = detect_1d_marubozu_booster(s1d, False) or detect_4h_booster_cluster(s4h, False)
         conf = 85 + (4 if "Dưới TRAMA" in trama_1d_st else 0) + (3 if "Dưới TRAMA" in w_trama else 0) + (3 if booster else 0)
+        eff_short_scale = max(0.25, min(1.0, float(short_scale)))
+        short_risk = round(float(risk_usd) * eff_short_scale, 2)
         sl_pct, sl, tp1, tp2, cap = compute_five_strategy_levels(
-            live_price, False, atr_1d, risk_usd, dec, min_sl_pct=4.0, tp1_r_mult=1.5, tp2_r_mult=5.5
+            live_price, False, atr_1d, short_risk, dec, min_sl_pct=4.0, tp1_r_mult=1.5, tp2_r_mult=5.5
         )
+        asym_note = "Asym 100L/50S (Short 50% size)" if eff_short_scale < 0.99 else "Full 100%"
         booster_note = f" · Cụm nến 40% sẵn sàng: {booster['label']}" if booster else " · Chia lớp: 60% Core -> nạp 40% khi có 1D Marubozu Vol>1.3x / 4H Shooting Star"
         return {
             "strategy": "TREND_EMA_1D",
@@ -1937,13 +2028,14 @@ def _detect_trend_ema_1d_signal(
             "tp1": tp1,
             "tp2": tp2,
             "capital_usd": cap,
-            "risk_usd": risk_usd,
+            "risk_usd": short_risk,
+            "asym_scale": eff_short_scale,
             "entry_core_pct": 60,
             "entry_booster_pct": 40,
             "candle_booster": booster,
             "confidence": min(96, conf),
-            "regime": f"EMA20<50 1D (ADX {adx_1d:.0f})",
-            "reason": f"Xu hướng giảm 1D chuẩn EMA20 ({e20:.{dec}f}) < EMA50 ({e50:.{dec}f}) + TRAMA ({trama_1d_st or 'OK'}){booster_note}",
+            "regime": f"EMA20<50 1D (ADX {adx_1d:.0f} · {asym_note})",
+            "reason": f"Xu hướng giảm 1D chuẩn EMA20 ({e20:.{dec}f}) < EMA50 ({e50:.{dec}f}) [{asym_note}] + TRAMA ({trama_1d_st or 'OK'}){booster_note}",
         }
     return None
 
@@ -2055,10 +2147,11 @@ def scan_five_strategies(
         dec = 0 if s.currency == "VND" else 2
         profile = get_symbol_strategy_profile(s.symbol, s.category)
         preferred = list(profile.get("preferred") or ())
+        asym_short_scale = float(profile.get("asymmetric_short_scale") or 1.0)
         enforce_soft = bool(tf_map.get("1D"))
 
         for sig in (
-            _detect_trend_ema_1d_signal(s.symbol, tf_map, s, price, _risk_for("TREND_EMA_1D"), dec),
+            _detect_trend_ema_1d_signal(s.symbol, tf_map, s, price, _risk_for("TREND_EMA_1D"), dec, short_scale=asym_short_scale),
             _detect_donchian_1d_signal(s.symbol, tf_map, price, _risk_for("DONCHIAN_1D"), dec),
             _detect_pullback_signal(s.symbol, tf_map, s, price, _risk_for("PULLBACK"), dec),
             _detect_vcp_signal(s.symbol, tf_map, price, _risk_for("VCP"), dec),
@@ -2086,7 +2179,8 @@ def scan_five_strategies(
                     scale_cap = max(0.5, min(1.0, float(risk_usd) / 100.0)) if risk_usd > 0 else 0.5
                     cap_limit = STRATEGY_MAX_NOTIONAL_10K.get(st_code)
                     if cap_limit:
-                        eff_cap_limit = cap_limit * scale_cap
+                        sig_asym = float(sig.get("asym_scale") or 1.0)
+                        eff_cap_limit = cap_limit * scale_cap * sig_asym
                         if float(sig.get("capital_usd") or 0.0) > eff_cap_limit:
                             sig["capital_usd"] = round(eff_cap_limit, 2)
                             sig["risk_usd"] = round(eff_cap_limit * (float(sig.get("sl_pct") or 3.0) / 100.0), 2)
@@ -2140,8 +2234,9 @@ def build_bot_insight(
         if s.currency != "USD":
             continue
         flt = filter_map[s.symbol]
+        prof = get_symbol_strategy_profile(s.symbol, s.category)
         is_long = s.weighted_score >= 0
-        if (not is_long) and flt.block_short:
+        if (not is_long) and (flt.block_short or prof.get("block_short")):
             continue
         if is_long and flt.block_long_chase:
             continue
@@ -2182,6 +2277,7 @@ def build_bot_insight(
 
     btc_price = live_prices.get("BTC") or next((s.current_price for s in summaries if s.symbol == "BTC"), None)
     btc_dca = evaluate_btc_spot_dca(btc_price, tf_maps.get("BTC"))
+    us_equity_dca = evaluate_us_stock_dca_zones(summaries, tf_maps, live_prices)
     soft_sl_warnings = evaluate_open_soft_sl(active_orders, filter_map)
 
     active_guards = [
@@ -2213,6 +2309,7 @@ def build_bot_insight(
         "portfolio_allocation": PORTFOLIO_ALLOCATION_10K,
         "primary_call": primary_call,
         "btc_dca": btc_dca,
+        "us_equity_dca": us_equity_dca,
         "soft_sl_warnings": soft_sl_warnings,
         "active_guards": active_guards[:8],
         "five_strategy_signals": five_signals[:16],

@@ -1227,30 +1227,28 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertFalse(sol_short_ok)
         self.assertIn("RSI 1D=33.0", sol_short_msg)
 
-        # 3. NVDA / JPM block chasing TREND_EMA_1D Short when RSI 1D <= 34.0 while allowing PULLBACK
-        for sym in ("NVDA", "JPM"):
-            ok_trend, msg_trend = evaluate_symbol_tactic_gate(
-                {"symbol": sym, "strategy": "TREND_EMA_1D", "direction": "Short", "timeframe": "1D", "entry": 100.0},
-                {"1D": {"rsi14": 34.0}},
+        # 3. US Stocks (2017-26 calibration): block TREND_EMA_1D & block ALL Short signals while allowing Long PULLBACK
+        for sym in ("NVDA", "AVGO", "JPM", "BRK.B"):
+            ok_trend_long, msg_trend = evaluate_symbol_tactic_gate(
+                {"symbol": sym, "strategy": "TREND_EMA_1D", "direction": "Long", "timeframe": "1D", "entry": 100.0},
+                {"1D": {"ema50": 95.0, "rsi14": 55.0}},
                 category="us_stock",
             )
-            self.assertFalse(ok_trend)
-            self.assertIn("RSI 1D=34.0", msg_trend)
-            ok_pb, _ = evaluate_symbol_tactic_gate(
+            self.assertFalse(ok_trend_long)
+            self.assertIn("TREND_EMA_1D", msg_trend)
+            ok_pb_short, msg_short = evaluate_symbol_tactic_gate(
                 {"symbol": sym, "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 100.0},
-                {"1D": {"rsi14": 34.0}},
+                {"1D": {"ema50": 110.0, "rsi14": 45.0}},
                 category="us_stock",
             )
-            self.assertTrue(ok_pb)
-
-        # 4. BRK.B blocks Short when price > ema50 1D
-        brk_ok, brk_msg = evaluate_symbol_tactic_gate(
-            {"symbol": "BRK.B", "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 470.0},
-            {"1D": {"ema50": 450.0, "rsi14": 55.0}},
-            category="us_stock",
-        )
-        self.assertFalse(brk_ok)
-        self.assertIn("EMA50", brk_msg)
+            self.assertFalse(ok_pb_short)
+            self.assertIn("Cấm Short", msg_short)
+            ok_pb_long, _ = evaluate_symbol_tactic_gate(
+                {"symbol": sym, "strategy": "PULLBACK", "direction": "Long", "timeframe": "4H", "entry": 100.0},
+                {"1D": {"ema50": 95.0, "rsi14": 50.0}},
+                category="us_stock",
+            )
+            self.assertTrue(ok_pb_long)
 
         # 5. us_stock blocks VCP on "1D" while TSM 4H VCP still passes
         vcp_1d_ok, vcp_1d_msg = evaluate_symbol_tactic_gate(
@@ -1465,6 +1463,88 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertEqual([e for e in events2 if e.get("event_type") == "AUTO_SCALE_IN_40"], [])
             self.assertEqual(len(st.list_orders()), 2)
             self.assertIsNotNone(core_order["id"])
+
+    def test_2017_2026_calibration_crypto_asym_and_us_dca(self) -> None:
+        from src.models import TradingPerformanceSummary
+        from src.telegram.bot import format_bot_insight_html
+        from src.web.bot_strategy import build_bot_insight, evaluate_us_stock_dca_zones
+
+        def _mk(sym: str, cat: str, price: float, w_score: float, score_1d: float) -> AssetSummary:
+            return AssetSummary(
+                symbol=sym, name=sym, category=cat, currency="USD",
+                current_price=price, change_1h_pct=0.0, change_1d_pct=-1.0, score_1m=1.0, score_1w=0.0,
+                score_1d=score_1d, score_4h=w_score, score_1h=w_score, weighted_score=w_score, rating_5_tier="MILD SHORT" if w_score < 0 else "MILD LONG",
+                trigger_1h="", rsi_4h=45.0, rsi_1d=45.0, ema20_4h=price, ema50_4h=price, atr_4h_pct=2.5,
+                support_near=price * 0.96, resistance_near=price * 1.04, suggested_sl_pct=4.0,
+                suggested_position_usd=2000.0, tp1_price=price * 1.05, tp2_price=price * 1.1,
+                alerts="", source_summary="Test",
+            )
+
+        # 1. Crypto Short TREND_EMA_1D uses Asymmetric 100L/50S (Risk $75 vs Long $150, Max Notional $1,750 vs $3,500)
+        eth_short = _mk("ETH", "crypto", 94.0, -5.0, -5.0)
+        eth_long = _mk("ETH", "crypto", 106.0, 5.0, 5.0)
+        eth_short_map = {
+            "1D": {"ema20": 98.0, "ema50": 103.0, "adx14": 26.0, "pct_vs_ema20": -4.0, "atr_pct": 3.0, "rsi14": 42.0, "trama_state": "Dưới TRAMA (Giảm)"},
+        }
+        eth_long_map = {
+            "1D": {"ema20": 102.0, "ema50": 97.0, "adx14": 26.0, "pct_vs_ema20": 3.8, "atr_pct": 3.0, "rsi14": 58.0, "trama_state": "Trên TRAMA (Tăng)"},
+        }
+        sigs_short = {s["strategy"]: s for s in scan_five_strategies([eth_short], [], {"ETH": eth_short_map}, {"ETH": 94.0}, risk_usd=100.0)}
+        sigs_long = {s["strategy"]: s for s in scan_five_strategies([eth_long], [], {"ETH": eth_long_map}, {"ETH": 106.0}, risk_usd=100.0)}
+        self.assertIn("TREND_EMA_1D", sigs_short)
+        self.assertIn("TREND_EMA_1D", sigs_long)
+        self.assertEqual(sigs_long["TREND_EMA_1D"]["risk_usd"], 150.0)
+        self.assertEqual(sigs_short["TREND_EMA_1D"]["risk_usd"], 75.0)
+        self.assertLessEqual(sigs_short["TREND_EMA_1D"]["capital_usd"], 1750.0)
+        self.assertIn("Asym 100L/50S", sigs_short["TREND_EMA_1D"]["regime"])
+
+        # 2. US Stocks never emit TREND_EMA_1D or Short in scan_five_strategies or primary_call
+        nvda_bear = _mk("NVDA", "us_stock", 94.0, -8.0, -8.0)
+        nvda_map = {
+            "1D": {"ema20": 98.0, "ema50": 103.0, "adx14": 28.0, "pct_vs_ema20": -4.0, "atr_pct": 3.0, "rsi14": 36.0, "trama_state": "Dưới TRAMA (Giảm)",
+                   "candles": [{"open": 125.0, "high": 125.0, "low": 93.0, "close": 94.0, "is_closed": True}]},
+            "4H": {"adx14": 28.0, "ema20": 94.2, "ema50": 97.0, "r1": 94.3, "vol_ratio": 0.7, "atr_pct": 2.5, "trama_state": "Dưới TRAMA (Giảm)"},
+        }
+        avgo_dca = _mk("AVGO", "us_stock", 156.0, -3.0, -3.0)
+        avgo_map = {
+            "1W": {"candles": [{"open": 195.0, "high": 200.0, "low": 155.0, "close": 160.0, "is_closed": True}]},
+            "1D": {"rsi14": 35.0, "candle_pattern": "Pinbar Bull (Rút chân)", "candles": [{"open": 155.0, "high": 158.0, "low": 152.0, "close": 156.0, "is_closed": True}]},
+        }
+        nvda_sigs = scan_five_strategies([nvda_bear, avgo_dca], [], {"NVDA": nvda_map, "AVGO": avgo_map}, {"NVDA": 94.0, "AVGO": 156.0})
+        self.assertEqual(nvda_sigs, [])
+
+        # 3. US Stock DCA scanner detects -15%..-30% discount from 52W/cycle peak & skips Short NVDA in primary_call
+        dca_scan = evaluate_us_stock_dca_zones(
+            [nvda_bear, avgo_dca],
+            {"NVDA": nvda_map, "AVGO": avgo_map},
+            {"NVDA": 94.0, "AVGO": 156.0},
+        )
+        zones_by_sym = {z["symbol"]: z for z in dca_scan["active_zones"]}
+        self.assertIn("NVDA", zones_by_sym)  # (125 - 94) / 125 = 24.8% -> Bậc 2
+        self.assertAlmostEqual(zones_by_sym["NVDA"]["discount_pct"], 24.8, places=1)
+        self.assertIn("AVGO", zones_by_sym)  # (200 - 156) / 200 = 22.0% -> Bậc 2 + Pinbar Bull
+        self.assertTrue(zones_by_sym["AVGO"]["confirmed_reversal"])
+
+        insight = build_bot_insight(
+            summaries=[nvda_bear, avgo_dca, eth_short],
+            short_summaries=[],
+            derivatives=[],
+            tf_maps={"NVDA": nvda_map, "AVGO": avgo_map, "ETH": eth_short_map},
+            live_prices={"NVDA": 94.0, "AVGO": 156.0, "ETH": 94.0},
+            perf=TradingPerformanceSummary(
+                total_orders=0, closed_orders=0, open_orders=0, pending_orders=0,
+                wins=0, losses=0, win_rate_pct=0.0, net_pnl_usd=0.0,
+                gross_profit_usd=0.0, gross_loss_usd=0.0, profit_factor=0.0, avg_pnl_usd=0.0,
+            ),
+            all_orders=[],
+            active_orders=[],
+        )
+        # Primary Call must NOT pick SHORT NVDA (-8.0); picks ETH Short instead
+        self.assertIsNotNone(insight["primary_call"])
+        self.assertEqual(insight["primary_call"]["symbol"], "ETH")
+        tg_html = format_bot_insight_html(insight, "2026-12-14 10:55")
+        self.assertIn("DCA Cổ phiếu Mỹ (-15% đến -30% từ đỉnh)", tg_html)
+        self.assertIn("AVGO", tg_html)
 
 
 if __name__ == "__main__":

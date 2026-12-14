@@ -706,6 +706,14 @@ function renderOrdersAndHeat() {
     const dcaHtml = dca.message
       ? `<div class="brain-row muted">${dca.active ? "💎 " : ""}${escapeHtml(dca.message)}</div>`
       : "";
+    const usDca = bi.us_equity_dca || {};
+    const usZones = usDca.active_zones || [];
+    const usWatch = usDca.watchlist || [];
+    const usDcaHtml = usZones.length
+      ? `<div class="brain-row"><strong>🇺🇸 DCA Cổ phiếu Mỹ (-15%..-30% từ đỉnh):</strong><div>${usZones.slice(0, 5).map((z) => `<span class="badge ${z.confirmed_reversal ? "badge-bull" : "badge-accent"}">${escapeHtml(z.symbol)} -${fmtNum(z.discount_pct, 1)}% ($${fmtNum(z.price, 2)} · ${escapeHtml(z.tier)})</span>`).join(" ")}</div></div>`
+      : (usWatch.length
+          ? `<div class="brain-row muted">🇺🇸 DCA Mỹ (-15%..-30%): Chờ ${usWatch.slice(0, 4).map((w) => `${escapeHtml(w.symbol)} (-${fmtNum(w.discount_pct, 1)}%)`).join(", ")}</div>`
+          : (usDca.summary_note ? `<div class="brain-row muted">🇺🇸 ${escapeHtml(usDca.summary_note)}</div>` : ""));
     const guardHtml = guards.length
       ? `<div class="brain-row muted">🛡️ Chặn nhiễu: ${guards.map((g) => `<b>${escapeHtml(g.symbol)}</b>`).join(", ")}</div>`
       : "";
@@ -726,7 +734,7 @@ function renderOrdersAndHeat() {
         <span class="badge ${riskCls}">Risk 4H: $${fmtNum(gov.effective_4h_risk_usd || 100, 0)}</span>
         <span class="badge ${cbCls}">${gov.circuit_breaker_active ? "Ngắt mạch 24h (" + gov.consecutive_losses_today + " SL)" : "Circuit: An toàn"}</span>
       </div>
-      ${pcHtml}${scaleHtml}${fiveHtml}${softHtml}${dcaHtml}${guardHtml}
+      ${pcHtml}${scaleHtml}${fiveHtml}${softHtml}${dcaHtml}${usDcaHtml}${guardHtml}
     `;
   }
 

@@ -287,6 +287,22 @@ def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) 
             lines.append(f"⚠️ <b>Soft SL {_esc(w['symbol'])} #{w['order_id']}:</b> {_esc(w['reason'])}")
     if dca.get("message"):
         lines.append(f"\n💎 <b>Spot DCA BTC:</b> {_esc(dca['message'])}")
+    us_dca = bot_insight.get("us_equity_dca") or {}
+    us_zones = us_dca.get("active_zones") or []
+    us_watch = us_dca.get("watchlist") or []
+    if us_zones:
+        lines.append("\n🇺🇸 <b>Tích sản / DCA Cổ phiếu Mỹ (-15% đến -30% từ đỉnh):</b>")
+        for z in us_zones[:5]:
+            rev_tag = " ✅ Đảo chiều/RSI thấp" if z.get("confirmed_reversal") else ""
+            lines.append(
+                f"  • <code>{z['symbol']}</code> ${z['price']} (-{z['discount_pct']:.1f}% vs đỉnh ${z['peak_52w']}) "
+                f"— {_esc(z['tier'])} ({z['alloc_pct']}%){rev_tag}"
+            )
+    elif us_watch:
+        watch_str = ", ".join(f"{w['symbol']} (-{w['discount_pct']:.1f}%)" for w in us_watch[:4])
+        lines.append(f"\n🇺🇸 <b>DCA Cổ phiếu Mỹ (-15%..-30%):</b> Chờ thêm ({_esc(watch_str)})")
+    elif us_dca.get("summary_note"):
+        lines.append(f"\n🇺🇸 <b>DCA Cổ phiếu Mỹ (-15%..-30%):</b> {_esc(us_dca['summary_note'])}")
     if guards:
         lines.append("\n🛡️ <b>Bộ lọc kích hoạt:</b> " + ", ".join(f"{g['symbol']}" for g in guards[:6]))
     scale_watch = bot_insight.get("candle_scale_in_watch") or []
