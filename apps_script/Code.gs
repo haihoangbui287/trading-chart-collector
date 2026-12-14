@@ -936,16 +936,26 @@ function triggerGitHubCharts() {
     "https://api.github.com/repos/" +
     repo +
     "/actions/workflows/update_market_charts.yml/dispatches";
-  const res = UrlFetchApp.fetch(url, {
-    method: "post",
-    contentType: "application/json",
-    muteHttpExceptions: true,
-    headers: {
-      Authorization: "Bearer " + pat,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-    },
-    payload: JSON.stringify({ ref: "main" }),
-  });
-  Logger.log("GitHub dispatch HTTP " + res.getResponseCode() + ": " + res.getContentText());
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = UrlFetchApp.fetch(url, {
+        method: "post",
+        contentType: "application/json",
+        muteHttpExceptions: true,
+        headers: {
+          Authorization: "Bearer " + pat,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        payload: JSON.stringify({ ref: "main" }),
+      });
+      Logger.log("GitHub dispatch HTTP " + res.getResponseCode() + " (attempt " + attempt + "): " + res.getContentText());
+      return;
+    } catch (err) {
+      Logger.log("GitHub dispatch transient error (attempt " + attempt + "): " + err);
+      if (attempt < 2) {
+        Utilities.sleep(1500);
+      }
+    }
+  }
 }
