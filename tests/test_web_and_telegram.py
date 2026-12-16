@@ -1227,8 +1227,8 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertFalse(sol_short_ok)
         self.assertIn("RSI 1D=33.0", sol_short_msg)
 
-        # 3. US Stocks (2017-26 calibration): block TREND_EMA_1D & block ALL Short signals while allowing Long PULLBACK
-        for sym in ("NVDA", "AVGO", "JPM", "BRK.B"):
+        # 3. Cash-Cow / Defensive US Stocks: block TREND_EMA_1D & block ALL Short signals while allowing Long PULLBACK
+        for sym in ("AVGO", "MSFT", "JPM", "BRK.B"):
             ok_trend_long, msg_trend = evaluate_symbol_tactic_gate(
                 {"symbol": sym, "strategy": "TREND_EMA_1D", "direction": "Long", "timeframe": "1D", "entry": 100.0},
                 {"1D": {"ema50": 95.0, "rsi14": 55.0}},
@@ -1249,6 +1249,28 @@ class TestTelegramAndWeb(unittest.TestCase):
                 category="us_stock",
             )
             self.assertTrue(ok_pb_long)
+
+        # 4. High-Risk AI US Stocks (ANT, NVDA, AMD, GEV): Short UNLOCKED when RSI 1D > 35/36, blocked if oversold or TREND_EMA_1D
+        for sym, ok_rsi, low_rsi in (("ANT", 68.0, 35.0), ("NVDA", 46.0, 30.0), ("AMD", 45.0, 34.0)):
+            ok_hr_short, _ = evaluate_symbol_tactic_gate(
+                {"symbol": sym, "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 100.0},
+                {"1D": {"ema50": 110.0, "rsi14": ok_rsi}},
+                category="us_stock",
+            )
+            self.assertTrue(ok_hr_short)
+            ok_hr_low, msg_low = evaluate_symbol_tactic_gate(
+                {"symbol": sym, "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 100.0},
+                {"1D": {"ema50": 110.0, "rsi14": low_rsi}},
+                category="us_stock",
+            )
+            self.assertFalse(ok_hr_low)
+            self.assertIn("RSI 1D=", msg_low)
+            ok_hr_ema, _ = evaluate_symbol_tactic_gate(
+                {"symbol": sym, "strategy": "TREND_EMA_1D", "direction": "Short", "timeframe": "1D", "entry": 100.0},
+                {"1D": {"ema50": 110.0, "rsi14": ok_rsi}},
+                category="us_stock",
+            )
+            self.assertFalse(ok_hr_ema)
 
         # 5. us_stock blocks VCP on "1D" while TSM 4H VCP still passes
         vcp_1d_ok, vcp_1d_msg = evaluate_symbol_tactic_gate(
@@ -1498,10 +1520,10 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertLessEqual(sigs_short["TREND_EMA_1D"]["capital_usd"], 1750.0)
         self.assertIn("Asym 100L/50S", sigs_short["TREND_EMA_1D"]["regime"])
 
-        # 2. US Stocks never emit TREND_EMA_1D or Short in scan_five_strategies or primary_call
-        nvda_bear = _mk("NVDA", "us_stock", 94.0, -8.0, -8.0)
-        nvda_map = {
-            "1D": {"ema20": 98.0, "ema50": 103.0, "adx14": 28.0, "pct_vs_ema20": -4.0, "atr_pct": 3.0, "rsi14": 36.0, "trama_state": "Dưới TRAMA (Giảm)",
+        # 2. Cash-Cow US Stocks (MSFT, AVGO) never emit TREND_EMA_1D or Short; High-Risk AI (ANT) emits Short at 50% size
+        msft_bear = _mk("MSFT", "us_stock", 94.0, -8.0, -8.0)
+        msft_map = {
+            "1D": {"ema20": 98.0, "ema50": 103.0, "adx14": 28.0, "pct_vs_ema20": -4.0, "atr_pct": 3.0, "rsi14": 42.0, "trama_state": "Dưới TRAMA (Giảm)",
                    "candles": [{"open": 125.0, "high": 125.0, "low": 93.0, "close": 94.0, "is_closed": True}]},
             "4H": {"adx14": 28.0, "ema20": 94.2, "ema50": 97.0, "r1": 94.3, "vol_ratio": 0.7, "atr_pct": 2.5, "trama_state": "Dưới TRAMA (Giảm)"},
         }
@@ -1510,27 +1532,41 @@ class TestTelegramAndWeb(unittest.TestCase):
             "1W": {"candles": [{"open": 195.0, "high": 200.0, "low": 155.0, "close": 160.0, "is_closed": True}]},
             "1D": {"rsi14": 35.0, "candle_pattern": "Pinbar Bull (Rút chân)", "candles": [{"open": 155.0, "high": 158.0, "low": 152.0, "close": 156.0, "is_closed": True}]},
         }
-        nvda_sigs = scan_five_strategies([nvda_bear, avgo_dca], [], {"NVDA": nvda_map, "AVGO": avgo_map}, {"NVDA": 94.0, "AVGO": 156.0})
-        self.assertEqual(nvda_sigs, [])
+        msft_sigs = scan_five_strategies([msft_bear, avgo_dca], [], {"MSFT": msft_map, "AVGO": avgo_map}, {"MSFT": 94.0, "AVGO": 156.0})
+        self.assertEqual(msft_sigs, [])
 
-        # 3. US Stock DCA scanner detects -15%..-30% discount from 52W/cycle peak & skips Short NVDA in primary_call
+        # High-Risk AI stock ANT unlocks Short at 50% size when RSI 1D > 36 (no TREND_EMA_1D)
+        ant_bear = _mk("ANT", "us_stock", 130.0, -5.0, -4.0)
+        ant_map = {
+            "1D": {"ema20": 136.0, "ema50": 142.0, "adx14": 28.0, "pct_vs_ema20": -4.4, "atr_pct": 4.0, "rsi14": 52.0, "ma_alignment": "Bearish Stack", "trama_state": "Dưới TRAMA (Giảm)"},
+            "4H": {"adx14": 30.0, "ema20": 130.4, "ema50": 135.0, "r1": 130.6, "vol_ratio": 0.7, "atr_pct": 3.5, "trama_state": "Dưới TRAMA (Giảm)"},
+        }
+        ant_sigs = {s["strategy"]: s for s in scan_five_strategies([ant_bear], [], {"ANT": ant_map}, {"ANT": 130.0}, risk_usd=100.0)}
+        self.assertNotIn("TREND_EMA_1D", ant_sigs)
+        self.assertIn("PULLBACK", ant_sigs)
+        self.assertEqual(ant_sigs["PULLBACK"]["direction"], "Short")
+        self.assertEqual(ant_sigs["PULLBACK"]["asym_scale"], 0.5)
+        self.assertLessEqual(ant_sigs["PULLBACK"]["risk_usd"], 65.0)
+        self.assertIn("Short 50%", ant_sigs["PULLBACK"]["reason"])
+
+        # 3. US Stock DCA scanner detects -15%..-30% discount from 52W/cycle peak & skips Short MSFT in primary_call
         dca_scan = evaluate_us_stock_dca_zones(
-            [nvda_bear, avgo_dca],
-            {"NVDA": nvda_map, "AVGO": avgo_map},
-            {"NVDA": 94.0, "AVGO": 156.0},
+            [msft_bear, avgo_dca],
+            {"MSFT": msft_map, "AVGO": avgo_map},
+            {"MSFT": 94.0, "AVGO": 156.0},
         )
         zones_by_sym = {z["symbol"]: z for z in dca_scan["active_zones"]}
-        self.assertIn("NVDA", zones_by_sym)  # (125 - 94) / 125 = 24.8% -> Bậc 2
-        self.assertAlmostEqual(zones_by_sym["NVDA"]["discount_pct"], 24.8, places=1)
+        self.assertIn("MSFT", zones_by_sym)  # (125 - 94) / 125 = 24.8% -> Bậc 2
+        self.assertAlmostEqual(zones_by_sym["MSFT"]["discount_pct"], 24.8, places=1)
         self.assertIn("AVGO", zones_by_sym)  # (200 - 156) / 200 = 22.0% -> Bậc 2 + Pinbar Bull
         self.assertTrue(zones_by_sym["AVGO"]["confirmed_reversal"])
 
         insight = build_bot_insight(
-            summaries=[nvda_bear, avgo_dca, eth_short],
+            summaries=[msft_bear, avgo_dca, eth_short],
             short_summaries=[],
             derivatives=[],
-            tf_maps={"NVDA": nvda_map, "AVGO": avgo_map, "ETH": eth_short_map},
-            live_prices={"NVDA": 94.0, "AVGO": 156.0, "ETH": 94.0},
+            tf_maps={"MSFT": msft_map, "AVGO": avgo_map, "ETH": eth_short_map},
+            live_prices={"MSFT": 94.0, "AVGO": 156.0, "ETH": 94.0},
             perf=TradingPerformanceSummary(
                 total_orders=0, closed_orders=0, open_orders=0, pending_orders=0,
                 wins=0, losses=0, win_rate_pct=0.0, net_pnl_usd=0.0,
@@ -1539,7 +1575,7 @@ class TestTelegramAndWeb(unittest.TestCase):
             all_orders=[],
             active_orders=[],
         )
-        # Primary Call must NOT pick SHORT NVDA (-8.0); picks ETH Short instead
+        # Primary Call must NOT pick SHORT MSFT (-8.0); picks ETH Short instead
         self.assertIsNotNone(insight["primary_call"])
         self.assertEqual(insight["primary_call"]["symbol"], "ETH")
         tg_html = format_bot_insight_html(insight, "2026-12-14 10:55")

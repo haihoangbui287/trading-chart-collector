@@ -88,6 +88,32 @@ def _us_profile(note: str, require_htf_ema50_align: bool = False) -> dict[str, A
     }
 
 
+HIGH_RISK_AI_SHORT_SYMBOLS: frozenset[str] = frozenset({
+    "ANT", "NVDA", "AMD", "MU", "SNDK", "AMAT", "MRVL", "ASML", "TSM", "ANET",
+    "PLTR", "CRWD", "TSLA", "COIN", "GEV", "VST", "CEG",
+})
+
+
+def _us_high_risk_short_profile(
+    note: str,
+    preferred: tuple[str, ...] = ("PULLBACK", "DONCHIAN_1D"),
+    blocked: tuple[str, ...] = ("TREND_EMA_1D", "SFP", "MEAN_REV"),
+    require_htf_ema50_align: bool = False,
+    rsi_oversold_block_short: float = 35.0,
+) -> dict[str, Any]:
+    return {
+        **DEFAULT_US_STOCK_PROFILE,
+        "preferred": preferred,
+        "blocked": blocked,
+        "block_short": False,
+        "high_risk_short_unlocked": True,
+        "asymmetric_short_scale": 0.5,
+        "require_htf_ema50_align": require_htf_ema50_align,
+        "rsi_oversold_block_short": rsi_oversold_block_short,
+        "note": note,
+    }
+
+
 SYMBOL_STRATEGY_PROFILES: dict[str, dict[str, Any]] = {
     "BTC": {
         "preferred": ("DONCHIAN_1D", "TREND_EMA_1D"),
@@ -129,33 +155,16 @@ SYMBOL_STRATEGY_PROFILES: dict[str, dict[str, Any]] = {
         "pct_ema20_overextended_block_long": 7.0,
         "note": "BNB (2017-26): Chỉ đánh 1D (TREND_EMA_1D Asym 100L/50S $760k / Calmar 0.97 + DONCHIAN_1D); chặn PULLBACK/VCP",
     },
-    # Bull Leaders / Defensive & Big Tech US Stocks (2017-26: Block TREND_EMA_1D & Block Short -> Long Pullback + DCA -15%..-30%)
+    # Bull Leaders / Defensive & Big Tech Cash-Cow US Stocks (Strict No-Short + No TREND_EMA_1D)
     "V": _us_profile("V (2017-26): Cấm Short/EMA 1D -> ưu tiên tích sản DCA -15%..-30% & Long Pullback EMA50", require_htf_ema50_align=True),
     "HWM": _us_profile("HWM (2017-26): Cấm Short/EMA 1D -> giữ trend trên EMA50 1D (Long Pullback/DCA)", require_htf_ema50_align=True),
     "LMT": _us_profile("LMT (2017-26): Quốc phòng phòng thủ -> chỉ Long Pullback & DCA chiết khấu -15%..-30%", require_htf_ema50_align=True),
     "PANW": _us_profile("PANW (2017-26): An ninh mạng -> cấm Short/EMA 1D, chỉ Long Pullback & DCA chiết khấu", require_htf_ema50_align=True),
-    "PLTR": _us_profile("PLTR (2017-26): AI leader -> cấm Short, chỉ Long thuận EMA50 1D & DCA chiết khấu", require_htf_ema50_align=True),
     "LLY": _us_profile("LLY (2017-26): Y tế vốn hóa lớn -> chỉ Long Pullback & DCA -15%..-30% từ đỉnh", require_htf_ema50_align=True),
     "COST": _us_profile("COST (2017-26): Phòng thủ bền vững -> ưu tiên Buy & Hold / DCA -15%..-30% & Long Pullback", require_htf_ema50_align=True),
     "WMT": _us_profile("WMT (2017-26): Tiêu dùng thiết yếu -> cấm Short/EMA 1D, chỉ Long & DCA chiết khấu", require_htf_ema50_align=True),
     "BRK.B": _us_profile("BRK.B (2017-26): Tích sản giá trị trên EMA50 -> cấm Short, chỉ Long & DCA chiết khấu", require_htf_ema50_align=True),
-    # Bear / High-Beta US Equities & Tech (2017-26 proved EMA 1D & Short lose badly to Buy & Hold)
-    "NVDA": _us_profile("NVDA (2017-26: B&H $500k vs EMA $31k): Cấm Short & EMA 1D -> chỉ DCA -15%..-30% & Long Pullback"),
-    "AMD": _us_profile("AMD (2017-26): Cấm Short/EMA 1D -> tránh quét 2 đầu, chỉ DCA -15%..-30% & Long Pullback"),
-    "MU": _us_profile("MU (2017-26): Chu kỳ bộ nhớ -> cấm Short/EMA 1D, chỉ DCA vùng chiết khấu & Long Pullback"),
-    "SNDK": _us_profile("SNDK (2017-26): Biến động lớn -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Breakout"),
-    "MRVL": _us_profile("MRVL (2017-26): Bán dẫn beta cao -> cấm Short/EMA 1D, chỉ DCA chiết khấu & Long Pullback"),
-    "TSM": _us_profile("TSM (2017-26): Foundry dẫn dắt -> cấm Short/EMA 1D/VCP 1D; chỉ Long 4H & DCA -15%..-30%"),
-    "ASML": _us_profile("ASML (2017-26): Thiết bị bán dẫn hay gap -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
-    "AMAT": _us_profile("AMAT (2017-26): Thiết bị bán dẫn -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
-    "ANET": _us_profile("ANET (2017-26): Hạ tầng mạng AI -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
     "AVGO": _us_profile("AVGO (2017-26: B&H $203k vs Asym lỗ -1.4%): Cấm tuyệt đối Short & EMA 1D -> chỉ DCA -15%..-30%"),
-    "TSLA": _us_profile("TSLA (2017-26): Short Squeeze cực mạnh -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
-    "CRWD": _us_profile("CRWD (2017-26): Hay gap tin tức -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
-    "COIN": _us_profile("COIN (2017-26): Cổ phiếu Mỹ gắn Crypto -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
-    "GEV": _us_profile("GEV (2017-26): Hạ tầng điện AI -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long thuận xu hướng"),
-    "VST": _us_profile("VST (2017-26): Năng lượng điện AI -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
-    "CEG": _us_profile("CEG (2017-26): Năng lượng sạch -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
     "MSFT": _us_profile("MSFT (2017-26: B&H $75.8k vs Asym $16.2k): Cấm Short & EMA 1D -> chỉ DCA -15%..-30% & Long Pullback"),
     "GOOGL": _us_profile("GOOGL (2017-26: B&H $62.4k vs Asym $37.7k): Cấm Short & EMA 1D -> chỉ DCA -15%..-30% & Long Pullback"),
     "AAPL": _us_profile("AAPL (2017-26): Bluechip tăng trưởng bền -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
@@ -165,6 +174,29 @@ SYMBOL_STRATEGY_PROFILES: dict[str, dict[str, Any]] = {
     "GS": _us_profile("GS (2017-26): Tài chính đầu tư -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
     "UNH": _us_profile("UNH (2017-26): Y tế hay hồi chữ V -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
     "XOM": _us_profile("XOM (2017-26): Dầu khí chu kỳ -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Donchian/Pullback"),
+    # High-Risk AI CapEx / Post-IPO / High-Beta US Stocks (Short UNLOCKED at 50% size, RSI 1D > 35 guard, no TREND_EMA_1D)
+    "ANT": _us_high_risk_short_profile(
+        "ANT (Anthropic IPO · Nguy cơ cao): Mở khóa Short 50% (Pullback/VCP 4H/SFP/MeanRev); cấm Short đuổi RSI 1D<=36 & cấm EMA 1D",
+        preferred=("PULLBACK", "VCP", "SFP", "MEAN_REV"),
+        blocked=("TREND_EMA_1D",),
+        rsi_oversold_block_short=36.0,
+    ),
+    "NVDA": _us_high_risk_short_profile("NVDA (AI CapEx Nguy cơ cao): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D & cấm Short đáy"),
+    "AMD": _us_high_risk_short_profile("AMD (Bán dẫn AI Nguy cơ cao): Mở khóa Short 50% (Pullback/VCP 4H/Donchian) khi RSI 1D>35; cấm EMA 1D"),
+    "MU": _us_high_risk_short_profile("MU (Bộ nhớ AI chu kỳ): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D & VCP 1D"),
+    "SNDK": _us_high_risk_short_profile("SNDK (Bộ nhớ beta siêu cao): Mở khóa Short 50% khi RSI 1D>35; cấm EMA 1D & cấm Short đáy"),
+    "MRVL": _us_high_risk_short_profile("MRVL (Bán dẫn AI beta cao): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
+    "TSM": _us_high_risk_short_profile("TSM (Foundry CapEx AI): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D & VCP 1D"),
+    "ASML": _us_high_risk_short_profile("ASML (Thiết bị chip AI): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D & VCP 1D"),
+    "AMAT": _us_high_risk_short_profile("AMAT (Thiết bị chip AI): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
+    "ANET": _us_high_risk_short_profile("ANET (Mạng AI beta cao): Mở khóa Short 50% khi gãy EMA50 1D & RSI 1D>35; cấm EMA 1D", require_htf_ema50_align=True),
+    "PLTR": _us_high_risk_short_profile("PLTR (Phần mềm AI định giá cao): Mở khóa Short 50% khi gãy EMA50 1D & RSI 1D>35; cấm EMA 1D", require_htf_ema50_align=True),
+    "CRWD": _us_high_risk_short_profile("CRWD (An ninh mạng beta cao): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
+    "TSLA": _us_high_risk_short_profile("TSLA (Beta & biến động cực cao): Mở khóa Short 50% (Pullback/VCP 4H/Donchian) khi RSI 1D>35; cấm EMA 1D"),
+    "COIN": _us_high_risk_short_profile("COIN (Đồng pha Crypto Bear): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm Short đuổi quá bán"),
+    "GEV": _us_high_risk_short_profile("GEV (Hạ tầng điện AI biến động mạnh): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
+    "VST": _us_high_risk_short_profile("VST (Điện AI beta cao): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
+    "CEG": _us_high_risk_short_profile("CEG (Điện hạt nhân AI beta cao): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
     "FPT": {
         "preferred": ("TREND_EMA_1D", "DONCHIAN_1D"),
         "blocked": ("SFP", "MEAN_REV"),
@@ -231,7 +263,12 @@ def evaluate_symbol_tactic_gate(
     if s1d:
         rsi_1d = _get_tf_field(s1d, "rsi14")
         rsi_thresh = float(profile.get("rsi_oversold_block_short", 33.0))
-        if is_short and st in {"TREND_EMA_1D", "DONCHIAN_1D", "VCP"} and rsi_1d is not None and float(rsi_1d) <= rsi_thresh:
+        rsi_gate_strats = (
+            {"TREND_EMA_1D", "DONCHIAN_1D", "VCP", "PULLBACK"}
+            if profile.get("high_risk_short_unlocked")
+            else {"TREND_EMA_1D", "DONCHIAN_1D", "VCP"}
+        )
+        if is_short and st in rsi_gate_strats and rsi_1d is not None and float(rsi_1d) <= rsi_thresh:
             return False, f"{symbol}: Cấm Short đuổi khi RSI 1D={float(rsi_1d):.1f} đã quá bán -> chờ hồi Pullback EMA20"
 
         pct_e20 = _get_tf_field(s1d, "pct_vs_ema20")
@@ -2175,6 +2212,16 @@ def scan_five_strategies(
                 sig["tactic_note"] = str(profile.get("note") or "")
                 sig["tactic_preferred"] = preferred
                 sig.setdefault("risk_usd", _risk_for(st_code))
+                if (
+                    sig.get("direction") == "Short"
+                    and profile.get("high_risk_short_unlocked")
+                    and asym_short_scale < 0.99
+                    and "asym_scale" not in sig
+                ):
+                    sig["asym_scale"] = asym_short_scale
+                    sig["risk_usd"] = round(float(sig.get("risk_usd") or _risk_for(st_code)) * asym_short_scale, 2)
+                    sig["capital_usd"] = round(float(sig.get("capital_usd") or 0.0) * asym_short_scale, 2)
+                    sig["reason"] = f"{sig.get('reason', '')} · [Short 50% · Nhóm AI Nguy cơ cao]"
                 if use_allocation:
                     scale_cap = max(0.5, min(1.0, float(risk_usd) / 100.0)) if risk_usd > 0 else 0.5
                     cap_limit = STRATEGY_MAX_NOTIONAL_10K.get(st_code)
