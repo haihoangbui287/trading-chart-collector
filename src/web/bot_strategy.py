@@ -91,6 +91,7 @@ def _us_profile(note: str, require_htf_ema50_align: bool = False) -> dict[str, A
 HIGH_RISK_AI_SHORT_SYMBOLS: frozenset[str] = frozenset({
     "ANT", "NVDA", "AMD", "MU", "SNDK", "AMAT", "MRVL", "ASML", "TSM", "ANET",
     "PLTR", "CRWD", "TSLA", "COIN", "GEV", "VST", "CEG",
+    "VRT", "KLAC", "LRCX", "ORCL", "APP", "ARM",
 })
 
 
@@ -155,6 +156,17 @@ SYMBOL_STRATEGY_PROFILES: dict[str, dict[str, Any]] = {
         "pct_ema20_overextended_block_long": 7.0,
         "note": "BNB (2017-26): Chỉ đánh 1D (TREND_EMA_1D Asym 100L/50S $760k / Calmar 0.97 + DONCHIAN_1D); chặn PULLBACK/VCP",
     },
+    "XAU": {
+        "preferred": ("TREND_EMA_1D", "DONCHIAN_1D", "PULLBACK"),
+        "blocked": ("SFP", "MEAN_REV"),
+        "block_short": False,
+        "block_vcp_1d": False,
+        "asymmetric_short_scale": 0.5,
+        "require_htf_ema50_align": False,
+        "rsi_oversold_block_short": 33.0,
+        "pct_ema20_overextended_block_long": 5.0,
+        "note": "XAU (Vàng COMEX GC=F · 23/5): Chủ lực TREND_EMA_1D Asym 100L/50S + Nến 60/40 + DONCHIAN_1D & PULLBACK; chặn SFP/MEAN_REV",
+    },
     # Bull Leaders / Defensive & Big Tech Cash-Cow US Stocks (Strict No-Short + No TREND_EMA_1D)
     "V": _us_profile("V (2017-26): Cấm Short/EMA 1D -> ưu tiên tích sản DCA -15%..-30% & Long Pullback EMA50", require_htf_ema50_align=True),
     "HWM": _us_profile("HWM (2017-26): Cấm Short/EMA 1D -> giữ trend trên EMA50 1D (Long Pullback/DCA)", require_htf_ema50_align=True),
@@ -174,6 +186,20 @@ SYMBOL_STRATEGY_PROFILES: dict[str, dict[str, Any]] = {
     "GS": _us_profile("GS (2017-26): Tài chính đầu tư -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
     "UNH": _us_profile("UNH (2017-26): Y tế hay hồi chữ V -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Pullback"),
     "XOM": _us_profile("XOM (2017-26): Dầu khí chu kỳ -> cấm Short/EMA 1D, chỉ DCA -15%..-30% & Long Donchian/Pullback"),
+    "CVX": _us_profile("CVX (Năng lượng dẫn sóng 2026): Cấm Short/EMA 1D -> Long Pullback EMA50 & DCA -15%..-30%", require_htf_ema50_align=True),
+    "COP": _us_profile("COP (Dầu khí thượng nguồn): Cấm Short/EMA 1D -> chỉ Long Donchian/Pullback & DCA chiết khấu"),
+    "MPC": _us_profile("MPC (Lọc hóa dầu biên cao): Cấm Short/EMA 1D -> chỉ Long Donchian/Pullback & DCA chiết khấu"),
+    "MRK": _us_profile("MRK (Y tế phòng thủ dẫn sóng): Cấm Short/EMA 1D -> Long Pullback EMA50 & DCA -15%..-30%", require_htf_ema50_align=True),
+    "ABBV": _us_profile("ABBV (Dược phẩm cổ tức lớn): Cấm Short/EMA 1D -> Long Pullback EMA50 & DCA -15%..-30%", require_htf_ema50_align=True),
+    "ISRG": _us_profile("ISRG (Robot phẫu thuật tăng trưởng): Cấm Short/EMA 1D -> Long Pullback EMA50 & DCA -15%..-30%", require_htf_ema50_align=True),
+    "JNJ": _us_profile("JNJ (Y tế trú ẩn dòng tiền): Cấm Short/EMA 1D -> Long Pullback EMA50 & DCA -15%..-30%", require_htf_ema50_align=True),
+    "ETN": _us_profile("ETN (Lưới điện & hạ tầng công nghiệp): Cấm Short/EMA 1D -> Long Pullback EMA50 & DCA -15%..-30%", require_htf_ema50_align=True),
+    "NFLX": _us_profile("NFLX (Streaming dẫn đầu dòng tiền): Cấm Short/EMA 1D -> chỉ Long Pullback/Donchian & DCA -15%..-30%"),
+    "NOW": _us_profile("NOW (Phần mềm doanh nghiệp AI): Cấm Short/EMA 1D -> chỉ Long Pullback/Donchian & DCA -15%..-30%"),
+    "RTX": _us_profile("RTX (Quốc phòng & hàng không vũ trụ): Cấm Short/EMA 1D -> Long Pullback EMA50 & DCA -15%..-30%", require_htf_ema50_align=True),
+    "CAT": _us_profile("CAT (Công nghiệp & hạ tầng năng lượng): Cấm Short/EMA 1D -> Long Pullback EMA50 & DCA -15%..-30%", require_htf_ema50_align=True),
+    "MA": _us_profile("MA (Thanh toán biên lợi nhuận cao): Cấm Short/EMA 1D -> Long Pullback EMA50 & DCA -15%..-30%", require_htf_ema50_align=True),
+    "NEM": _us_profile("NEM (Khai thác Vàng đầu ngành): Cấm Short/EMA 1D -> Long Pullback EMA50 đồng pha Vàng & DCA -15%..-30%", require_htf_ema50_align=True),
     # High-Risk AI CapEx / Post-IPO / High-Beta US Stocks (Short UNLOCKED at 50% size, RSI 1D > 35 guard, no TREND_EMA_1D)
     "ANT": _us_high_risk_short_profile(
         "ANT (Anthropic IPO · Nguy cơ cao): Mở khóa Short 50% (Pullback/VCP 4H/SFP/MeanRev); cấm Short đuổi RSI 1D<=36 & cấm EMA 1D",
@@ -197,6 +223,12 @@ SYMBOL_STRATEGY_PROFILES: dict[str, dict[str, Any]] = {
     "GEV": _us_high_risk_short_profile("GEV (Hạ tầng điện AI biến động mạnh): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
     "VST": _us_high_risk_short_profile("VST (Điện AI beta cao): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
     "CEG": _us_high_risk_short_profile("CEG (Điện hạt nhân AI beta cao): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
+    "VRT": _us_high_risk_short_profile("VRT (Làm mát Data Center AI beta cao): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
+    "KLAC": _us_high_risk_short_profile("KLAC (Thiết bị kiểm định chip AI): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D & VCP 1D"),
+    "LRCX": _us_high_risk_short_profile("LRCX (Thiết bị khắc chip AI): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D & VCP 1D"),
+    "ORCL": _us_high_risk_short_profile("ORCL (Hạ tầng Cloud AI CapEx lớn): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
+    "APP": _us_high_risk_short_profile("APP (AI AdTech biến động cực cao): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
+    "ARM": _us_high_risk_short_profile("ARM (Kiến trúc chip AI định giá cao): Mở khóa Short 50% (Pullback/VCP 4H) khi RSI 1D>35; cấm EMA 1D"),
     "FPT": {
         "preferred": ("TREND_EMA_1D", "DONCHIAN_1D"),
         "blocked": ("SFP", "MEAN_REV"),
@@ -217,6 +249,8 @@ def get_symbol_strategy_profile(symbol: str, category: str = "us_stock") -> dict
     cat = str(category or "").strip().lower()
     if cat == "vn_stock":
         return dict(SYMBOL_STRATEGY_PROFILES["FPT"])
+    if cat == "commodity":
+        return dict(SYMBOL_STRATEGY_PROFILES["XAU"])
     if cat == "crypto":
         return {
             "preferred": ("TREND_EMA_1D", "DONCHIAN_1D", "PULLBACK"),

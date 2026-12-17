@@ -199,6 +199,7 @@ function renderTopHeader() {
   $("cnt-all").textContent = all.length;
   $("cnt-us").textContent = all.filter((s) => s.category === "us_stock").length;
   $("cnt-crypto").textContent = all.filter((s) => s.category === "crypto").length;
+  if ($("cnt-commodity")) $("cnt-commodity").textContent = all.filter((s) => s.category === "commodity").length;
   $("cnt-vn").textContent = all.filter((s) => s.category === "vn_stock").length;
   // Sync dynamic symbol select options in modal, datalist, and quick-jump selector
   const symSelect = $("f-symbol");

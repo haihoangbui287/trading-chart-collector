@@ -441,7 +441,7 @@ def fetch_equity_or_macro_all(
         raise ValueError(f"Asset {asset.symbol} is missing yahoo_symbol")
 
     is_us_stock = asset.category == "us_stock"
-    include_pre_post = asset.category in {"us_stock", "macro_yahoo"}
+    include_pre_post = asset.category in {"us_stock", "macro_yahoo", "commodity"}
     nasdaq_points: pd.DataFrame | None = None
     has_live_overnight = False
     if is_us_stock:

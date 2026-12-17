@@ -132,8 +132,8 @@ def fetch_fast_live_prices(session: Any, config: AppConfig) -> dict[str, float]:
             except Exception:
                 pass
 
-    # 2. US 23/5 Stocks via Yahoo Spark in chunks of 15 (fulldayPrice includes Overnight / Pre / Post)
-    us_assets = [a for a in config.assets if a.category == "us_stock" and a.yahoo_symbol]
+    # 2. US 23/5 Stocks & Commodities (e.g., XAU/GC=F) via Yahoo Spark in chunks of 15
+    us_assets = [a for a in config.assets if a.category in {"us_stock", "commodity"} and a.yahoo_symbol]
     for idx in range(0, len(us_assets), 15):
         chunk = us_assets[idx : idx + 15]
         try:
@@ -311,7 +311,7 @@ class MarketStateService:
     def _collect_asset_series(self, session: Any, asset: AssetConfig) -> dict[str, Any]:
         if asset.category == "crypto":
             return fetch_crypto_all(session, asset)
-        if asset.category in {"us_stock", "macro_yahoo"}:
+        if asset.category in {"us_stock", "macro_yahoo", "commodity"}:
             return fetch_equity_or_macro_all(session, asset)
         if asset.category in {"vn_stock", "vn_index"}:
             return fetch_vn_all(session, asset)

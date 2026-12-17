@@ -90,6 +90,16 @@
       "matrix_row": 9
     },
     {
+      "symbol": "XAU",
+      "name": "Gold Futures (COMEX)",
+      "category": "commodity",
+      "currency": "USD",
+      "yahoo_symbol": "GC=F",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 46
+    },
+    {
       "symbol": "NVDA",
       "name": "NVIDIA Corp",
       "category": "us_stock",
@@ -438,6 +448,206 @@
       "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 2,
       "matrix_row": 45
+    },
+    {
+      "symbol": "CVX",
+      "name": "Chevron Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "CVX",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 47
+    },
+    {
+      "symbol": "COP",
+      "name": "ConocoPhillips",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "COP",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 48
+    },
+    {
+      "symbol": "MPC",
+      "name": "Marathon Petroleum Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "MPC",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 49
+    },
+    {
+      "symbol": "MRK",
+      "name": "Merck & Co Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "MRK",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 50
+    },
+    {
+      "symbol": "ABBV",
+      "name": "AbbVie Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "ABBV",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 51
+    },
+    {
+      "symbol": "ISRG",
+      "name": "Intuitive Surgical Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "ISRG",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 52
+    },
+    {
+      "symbol": "JNJ",
+      "name": "Johnson & Johnson",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "JNJ",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 53
+    },
+    {
+      "symbol": "VRT",
+      "name": "Vertiv Holdings Co",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "VRT",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 54
+    },
+    {
+      "symbol": "ETN",
+      "name": "Eaton Corp plc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "ETN",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 55
+    },
+    {
+      "symbol": "KLAC",
+      "name": "KLA Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "KLAC",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 56
+    },
+    {
+      "symbol": "LRCX",
+      "name": "Lam Research Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "LRCX",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 57
+    },
+    {
+      "symbol": "ORCL",
+      "name": "Oracle Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "ORCL",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 58
+    },
+    {
+      "symbol": "NFLX",
+      "name": "Netflix Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "NFLX",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 59
+    },
+    {
+      "symbol": "NOW",
+      "name": "ServiceNow Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "NOW",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 60
+    },
+    {
+      "symbol": "APP",
+      "name": "AppLovin Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "APP",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 61
+    },
+    {
+      "symbol": "ARM",
+      "name": "Arm Holdings plc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "ARM",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 62
+    },
+    {
+      "symbol": "RTX",
+      "name": "RTX Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "RTX",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 63
+    },
+    {
+      "symbol": "CAT",
+      "name": "Caterpillar Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "CAT",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 64
+    },
+    {
+      "symbol": "MA",
+      "name": "Mastercard Inc",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "MA",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 65
+    },
+    {
+      "symbol": "NEM",
+      "name": "Newmont Corp",
+      "category": "us_stock",
+      "currency": "USD",
+      "yahoo_symbol": "NEM",
+      "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
+      "price_decimals": 2,
+      "matrix_row": 66
     },
     {
       "symbol": "FPT",

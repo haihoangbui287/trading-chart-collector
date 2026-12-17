@@ -333,10 +333,17 @@ class TestTelegramAndWeb(unittest.TestCase):
     def test_40_assets_and_bot_strategy_skills(self) -> None:
         cfg = load_config()
         syms = {a.symbol: a for a in cfg.assets}
-        self.assertEqual(len(syms), 40)
-        for req in ("TSM", "ASML", "AMAT", "MRVL", "ANET", "SNDK", "AAPL", "CRWD", "PANW", "VST", "CEG", "GEV", "XOM", "JPM", "GS", "V", "BRK.B", "LLY", "UNH", "WMT", "COST", "LMT", "HWM", "COIN"):
+        self.assertEqual(len(syms), 61)
+        for req in (
+            "XAU",
+            "TSM", "ASML", "AMAT", "MRVL", "ANET", "SNDK", "AAPL", "CRWD", "PANW", "VST", "CEG", "GEV", "XOM", "JPM", "GS", "V", "BRK.B", "LLY", "UNH", "WMT", "COST", "LMT", "HWM", "COIN",
+            "CVX", "COP", "MPC", "MRK", "ABBV", "ISRG", "JNJ", "VRT", "ETN", "KLAC", "LRCX", "ORCL", "NFLX", "NOW", "APP", "ARM", "RTX", "CAT", "MA", "NEM",
+        ):
             self.assertIn(req, syms)
+            self.assertIn(req, SYMBOL_STRATEGY_PROFILES)
         self.assertEqual(syms["BRK.B"].yahoo_symbol, "BRK-B")
+        self.assertEqual(syms["XAU"].category, "commodity")
+        self.assertEqual(syms["XAU"].yahoo_symbol, "GC=F")
 
         # Mandatory 15p-1H SL >= 1.5x ATR 1H (e.g. ATR 1.8% -> SL >= 2.7%, capital = $50 / 0.027)
         sl_pct, sl_p, tp1, tp2, cap = compute_short_tf_levels(100.0, True, atr_1h_pct=1.8, swing_15m=98.0, short_risk_usd=50.0)
@@ -1165,9 +1172,28 @@ class TestTelegramAndWeb(unittest.TestCase):
 
     def test_per_symbol_strategy_profiles_and_tactic_gates(self) -> None:
         self.assertIn("BTC", SYMBOL_STRATEGY_PROFILES)
+        self.assertIn("XAU", SYMBOL_STRATEGY_PROFILES)
         self.assertIn("BRK.B", SYMBOL_STRATEGY_PROFILES)
         self.assertIn("NVDA", SYMBOL_STRATEGY_PROFILES)
         self.assertIn("FPT", SYMBOL_STRATEGY_PROFILES)
+
+        # Gold (XAU / commodity) supports TREND_EMA_1D with 100L/50S asymmetric scaling
+        xau_prof = get_symbol_strategy_profile("XAU", "commodity")
+        self.assertIn("TREND_EMA_1D", xau_prof["preferred"])
+        self.assertFalse(xau_prof.get("block_short"))
+        self.assertEqual(xau_prof.get("asymmetric_short_scale"), 0.5)
+        self.assertEqual(get_symbol_strategy_profile("UNKNOWN_COMMODITY", "commodity")["preferred"], xau_prof["preferred"])
+
+        # New 20 US stocks: high-risk AI/beta stocks unlock 50% Short, defensive/energy/healthcare stay No-Short
+        for hi_sym in ("VRT", "KLAC", "LRCX", "ORCL", "APP", "ARM"):
+            hp = get_symbol_strategy_profile(hi_sym, "us_stock")
+            self.assertFalse(hp.get("block_short"), f"{hi_sym} should unlock Short")
+            self.assertEqual(hp.get("asymmetric_short_scale"), 0.5)
+            self.assertIn("TREND_EMA_1D", hp["blocked"])
+        for def_sym in ("CVX", "COP", "MPC", "MRK", "ABBV", "ISRG", "JNJ", "ETN", "NFLX", "NOW", "RTX", "CAT", "MA", "NEM"):
+            dp = get_symbol_strategy_profile(def_sym, "us_stock")
+            self.assertTrue(dp.get("block_short"), f"{def_sym} should stay No-Short")
+            self.assertIn("TREND_EMA_1D", dp["blocked"])
 
         def _mk_asset(sym: str, cat: str, price: float, w_score: float, score_1d: float = 4.0) -> AssetSummary:
             return AssetSummary(
