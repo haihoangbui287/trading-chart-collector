@@ -67,7 +67,7 @@ sudo systemctl status "${SERVICE_NAME}" --no-pager
 echo "=== 5. Mở cổng TCP 8000 trên firewall nội bộ (Oracle Cloud Ubuntu iptables/ufw) ==="
 if command -v iptables >/dev/null 2>&1; then
   if ! sudo iptables -C INPUT -m state --state NEW -p tcp --dport 8000 -j ACCEPT 2>/dev/null; then
-    sudo iptables -I INPUT 6 -m state --state NEW -p tcp --dport 8000 -j ACCEPT 2>/dev/null || \
+    sudo iptables -I INPUT 5 -m state --state NEW -p tcp --dport 8000 -j ACCEPT 2>/dev/null || \
       sudo iptables -A INPUT -m state --state NEW -p tcp --dport 8000 -j ACCEPT 2>/dev/null || true
     if command -v netfilter-persistent >/dev/null 2>&1; then
       sudo netfilter-persistent save || true
