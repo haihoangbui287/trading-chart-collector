@@ -2390,6 +2390,17 @@ def scan_five_strategies(
                 st_code = sig["strategy"]
                 if preferred and st_code == preferred[0]:
                     sig["confidence"] = min(96, int(sig.get("confidence") or 80) + 4)
+                vr_1d = s.vol_ratio_1d if s.vol_ratio_1d is not None else _get_tf_field(tf_map.get("1D"), "vol_ratio")
+                if vr_1d is not None:
+                    vr_f = float(vr_1d)
+                    sig["vol_ratio_1d"] = round(vr_f, 2)
+                    if st_code in {"DONCHIAN_1D", "TREND_EMA_1D", "VCP"}:
+                        if vr_f >= 1.4:
+                            sig["confidence"] = min(96, int(sig.get("confidence") or 80) + 3)
+                            sig["reason"] = f"{sig.get('reason', '')} · Vol 1D {vr_f:.1f}x xác nhận"
+                        elif vr_f <= 0.55 and st_code in {"DONCHIAN_1D", "VCP"}:
+                            sig["confidence"] = max(60, int(sig.get("confidence") or 80) - 5)
+                            sig["reason"] = f"{sig.get('reason', '')} · Vol 1D yếu ({vr_f:.2f}x)"
                 sig["tactic_note"] = str(profile.get("note") or "")
                 sig["tactic_preferred"] = preferred
                 sig.setdefault("risk_usd", _risk_for(st_code))

@@ -127,6 +127,10 @@ class AssetSummary:
     tp2_price: float | None
     alerts: str
     source_summary: str
+    volume_1d: float | None = None
+    vol_ratio_1d: float | None = None
+    vol_ratio_4h: float | None = None
+    dollar_vol_1d: float | None = None
 
 
 @dataclass

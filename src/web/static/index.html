@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261217e" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261217f" />
 </head>
 <body>
   <header class="topbar">
@@ -84,6 +84,7 @@
             <option value="score_asc">Điểm thấp nhất</option>
             <option value="chg_desc">Tăng mạnh 1D</option>
             <option value="chg_asc">Giảm mạnh 1D</option>
+            <option value="vol_desc">Vol đột biến (VolR 1D)</option>
           </select>
         </div>
       </div>
@@ -227,6 +228,7 @@
                 <th class="num">Giá live</th>
                 <th>Xu hướng 24H</th>
                 <th class="num">1D / 1H %</th>
+                <th class="num">Vol 1D / Tỷ lệ</th>
                 <th>Hội tụ đa khung</th>
                 <th>RSI 4H</th>
                 <th class="num">Hỗ trợ / Kháng cự</th>
@@ -234,7 +236,7 @@
               </tr>
             </thead>
             <tbody id="overview-tbody">
-              <tr><td colspan="8" class="empty-cell">Đang thu thập dữ liệu đa khung cho 61 tài sản...</td></tr>
+              <tr><td colspan="9" class="empty-cell">Đang thu thập dữ liệu đa khung cho 61 tài sản...</td></tr>
             </tbody>
           </table>
         </div>
@@ -671,6 +673,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261217e"></script>
+  <script src="/static/app.js?v=20261217f"></script>
 </body>
 </html>

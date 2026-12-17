@@ -46,6 +46,16 @@ function fmtPrice(val, sym) {
   return fmtNum(val, sym === "FPT" ? 0 : 2);
 }
 
+function fmtCompactVol(val, isUsd = false) {
+  if (val === null || val === undefined || Number.isNaN(Number(val)) || Number(val) <= 0) return "--";
+  const n = Number(val);
+  const pfx = isUsd ? "$" : "";
+  if (n >= 1e9) return `${pfx}${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `${pfx}${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${pfx}${(n / 1e3).toFixed(1)}K`;
+  return `${pfx}${n.toFixed(0)}`;
+}
+
 function clsSign(val) {
   if (val === null || val === undefined) return "";
   return Number(val) > 0 ? "pos" : Number(val) < 0 ? "neg" : "";
@@ -128,8 +138,8 @@ function buildSparklineSvg(values, w = 72, h = 22) {
     return `${x},${y}`;
   });
   const isUp = values[values.length - 1] >= values[0];
-  const stroke = isUp ? "#059669" : "#dc2626";
-  const fill = isUp ? "rgba(5,150,105,0.12)" : "rgba(220,38,38,0.12)";
+  const stroke = isUp ? "#0ecb81" : "#f6465d";
+  const fill = isUp ? "rgba(14,203,129,0.14)" : "rgba(246,70,93,0.14)";
   const areaPts = `0,${h} ${pts.join(" ")} ${w},${h}`;
   return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
     <polygon points="${areaPts}" fill="${fill}" />
@@ -209,6 +219,8 @@ function getFilteredSummaries(list) {
     items = items.slice().sort((a, b) => (b.change_1d_pct ?? b.chg_1h_pct ?? -999) - (a.change_1d_pct ?? a.chg_1h_pct ?? -999));
   } else if (state.sortBy === "chg_asc") {
     items = items.slice().sort((a, b) => (a.change_1d_pct ?? a.chg_1h_pct ?? 999) - (b.change_1d_pct ?? b.chg_1h_pct ?? 999));
+  } else if (state.sortBy === "vol_desc") {
+    items = items.slice().sort((a, b) => (b.vol_ratio_1d ?? -1) - (a.vol_ratio_1d ?? -1));
   }
   return items;
 }
@@ -398,13 +410,13 @@ function renderOverviewTable() {
   const snap = state.snapshot;
   const tbody = $("overview-tbody");
   if (!snap || !snap.summaries || snap.summaries.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">Đang thu thập dữ liệu đa khung...</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">Đang thu thập dữ liệu đa khung...</td></tr>`;
     return;
   }
 
   const filtered = getFilteredSummaries(snap.summaries);
   if (filtered.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="8" class="empty-cell">Không có mã nào khớp bộ lọc.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" class="empty-cell">Không có mã nào khớp bộ lọc.</td></tr>`;
     return;
   }
 
@@ -437,6 +449,12 @@ function renderOverviewTable() {
             <div class="stack-cell">
               <span class="${clsSign(s.change_1d_pct)}">${fmtPct(s.change_1d_pct)}</span>
               <small class="${clsSign(s.change_1h_pct)}">1H ${fmtPct(s.change_1h_pct)}</small>
+            </div>
+          </td>
+          <td class="num mono">
+            <div class="stack-cell" title="KL 1D: ${s.volume_1d ? fmtCompactVol(s.volume_1d, false) : '--'} | VolR 4H: ${s.vol_ratio_4h ? Number(s.vol_ratio_4h).toFixed(2) + 'x' : '--'}">
+              <span>${s.currency === "USD" && s.dollar_vol_1d ? fmtCompactVol(s.dollar_vol_1d, true) : fmtCompactVol(s.volume_1d, false)}</span>
+              <small class="${s.vol_ratio_1d >= 1.5 ? "warn" : s.vol_ratio_1d >= 1.2 ? "pos" : ""}">${s.vol_ratio_1d !== null && s.vol_ratio_1d !== undefined ? Number(s.vol_ratio_1d).toFixed(2) + "x" : "--"}${s.vol_ratio_4h !== null && s.vol_ratio_4h !== undefined ? " · 4H " + Number(s.vol_ratio_4h).toFixed(1) + "x" : ""}</small>
             </div>
           </td>
           <td>${buildScoreBarHtml(s.weighted_score, s.rating_5_tier)}</td>
@@ -1290,9 +1308,9 @@ function updateChartHud(candles, idx, sym) {
     `L <strong class="neg">${fmtPrice(c.low, sym)}</strong> ` +
     `C <strong class="${clsSign(chg)}">${fmtPrice(c.close, sym)} (${fmtPct(chg)})</strong> ` +
     `| Vol <strong>${fmtNum(c.volume, 0)}</strong>` +
-    (c.ema20 ? ` | EMA20 <span style="color:#0284c7">${fmtPrice(c.ema20, sym)}</span>` : "") +
-    (c.trama ? ` | TRAMA <span style="color:#9333ea">${fmtPrice(c.trama, sym)}</span>` : "") +
-    (c.rsi14 ? ` | RSI <span style="color:#7c3aed">${fmtNum(c.rsi14, 1)}</span>` : "");
+    (c.ema20 ? ` | EMA20 <span style="color:#38bdf8">${fmtPrice(c.ema20, sym)}</span>` : "") +
+    (c.trama ? ` | TRAMA <span style="color:#c084fc">${fmtPrice(c.trama, sym)}</span>` : "") +
+    (c.rsi14 ? ` | RSI <span style="color:#a78bfa">${fmtNum(c.rsi14, 1)}</span>` : "");
 }
 
 function drawCandlestickAndRsi(tfData, sym) {
@@ -1357,9 +1375,9 @@ function drawCandlestickAndRsi(tfData, sym) {
   state.lastChartGeom = { padL, plotW, stepX, candles, sym, tfData };
 
   // Horizontal grid + price scale
-  ctx.strokeStyle = "#e5e7eb";
+  ctx.strokeStyle = "#232830";
   ctx.lineWidth = 1;
-  ctx.fillStyle = "#64748b";
+  ctx.fillStyle = "#848e9c";
   ctx.font = "11px JetBrains Mono, monospace";
   const gridSteps = 4;
   for (let i = 0; i <= gridSteps; i++) {
@@ -1388,20 +1406,20 @@ function drawCandlestickAndRsi(tfData, sym) {
     ctx.fillText(label, padL + labelOffsetX, below ? y + 11 : y - 4);
     ctx.restore();
   };
-  drawRefLine(tfData.r1, "rgba(220, 38, 38, 0.78)", `R1 ${fmtPrice(tfData.r1, sym)}`, false, 4);
-  drawRefLine(tfData.s1, "rgba(5, 150, 105, 0.78)", `S1 ${fmtPrice(tfData.s1, sym)}`, true, 4);
-  drawRefLine(tfData.sr_resistance, "rgba(225, 29, 72, 0.85)", `LuxRes ${fmtPrice(tfData.sr_resistance, sym)}`, false, 118);
-  drawRefLine(tfData.sr_support, "rgba(13, 148, 136, 0.85)", `LuxSup ${fmtPrice(tfData.sr_support, sym)}`, true, 118);
+  drawRefLine(tfData.r1, "rgba(246, 70, 93, 0.72)", `R1 ${fmtPrice(tfData.r1, sym)}`, false, 4);
+  drawRefLine(tfData.s1, "rgba(14, 203, 129, 0.72)", `S1 ${fmtPrice(tfData.s1, sym)}`, true, 4);
+  drawRefLine(tfData.sr_resistance, "rgba(251, 113, 133, 0.85)", `LuxRes ${fmtPrice(tfData.sr_resistance, sym)}`, false, 118);
+  drawRefLine(tfData.sr_support, "rgba(45, 212, 191, 0.85)", `LuxSup ${fmtPrice(tfData.sr_support, sym)}`, true, 118);
 
   // Volume Histogram + Candlesticks
   candles.forEach((c, idx) => {
     const cx = padL + idx * stepX + stepX / 2;
     const isUp = c.close >= c.open;
-    const color = isUp ? "#059669" : "#dc2626";
+    const color = isUp ? "#0ecb81" : "#f6465d";
 
     if (maxVol > 0 && c.volume > 0) {
       const vh = Math.max(1.5, (c.volume / maxVol) * volH);
-      ctx.fillStyle = isUp ? "rgba(5, 150, 105, 0.22)" : "rgba(220, 38, 38, 0.22)";
+      ctx.fillStyle = isUp ? "rgba(14, 203, 129, 0.28)" : "rgba(246, 70, 93, 0.28)";
       ctx.fillRect(cx - bodyW / 2, volTopY + (volH - vh), bodyW, vh);
     }
 
@@ -1442,9 +1460,9 @@ function drawCandlestickAndRsi(tfData, sym) {
       ctx.stroke();
     }
   };
-  drawLine("ema20", "#0284c7");
-  drawLine("ema50", "#d97706");
-  drawLine("trama", "#9333ea");
+  drawLine("ema20", "#38bdf8");
+  drawLine("ema50", "#e6a832");
+  drawLine("trama", "#c084fc");
 
   // Hover crosshair
   if (state.hoverCandleIdx !== null && state.hoverCandleIdx >= 0 && state.hoverCandleIdx < candles.length) {
@@ -1465,7 +1483,7 @@ function drawCandlestickAndRsi(tfData, sym) {
   }
 
   // Time labels along bottom
-  ctx.fillStyle = "#64748b";
+  ctx.fillStyle = "#94a3b8";
   ctx.font = "10.5px JetBrains Mono, monospace";
   const labelCount = Math.min(5, candles.length);
   for (let i = 0; i < labelCount; i++) {
@@ -1488,20 +1506,20 @@ function drawCandlestickAndRsi(tfData, sym) {
   const yRsi = (v) => rTop + ((100 - v) / 100) * rH;
 
   // 30-70 band shading
-  rctx.fillStyle = "rgba(124, 58, 237, 0.06)";
+  rctx.fillStyle = "rgba(167, 139, 250, 0.07)";
   rctx.fillRect(padL, yRsi(70), plotW, yRsi(30) - yRsi(70));
 
   [70, 50, 30].forEach((lvl) => {
     const y = Math.round(yRsi(lvl)) + 0.5;
     rctx.save();
     rctx.setLineDash(lvl === 50 ? [2, 3] : [4, 4]);
-    rctx.strokeStyle = lvl === 70 ? "rgba(220,38,38,0.4)" : lvl === 30 ? "rgba(5,150,105,0.4)" : "#e5e7eb";
+    rctx.strokeStyle = lvl === 70 ? "rgba(240,93,94,0.45)" : lvl === 30 ? "rgba(34,197,139,0.45)" : "#273142";
     rctx.beginPath();
     rctx.moveTo(padL, y);
     rctx.lineTo(width - padR, y);
     rctx.stroke();
     rctx.restore();
-    rctx.fillStyle = "#64748b";
+    rctx.fillStyle = "#94a3b8";
     rctx.font = "10px JetBrains Mono, monospace";
     rctx.fillText(String(lvl), width - padR + 6, y + 3);
   });
@@ -1520,7 +1538,7 @@ function drawCandlestickAndRsi(tfData, sym) {
     }
   });
   if (rStart) {
-    rctx.strokeStyle = "#7c3aed";
+    rctx.strokeStyle = "#a78bfa";
     rctx.lineWidth = 1.6;
     rctx.stroke();
   }

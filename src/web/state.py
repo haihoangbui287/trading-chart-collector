@@ -1389,14 +1389,22 @@ class MarketStateService:
         for s in snap.get("summaries", []):
             sh = short_by_sym.get(s["symbol"], {})
             state = snap.get("market_states", {}).get(s["symbol"], "")
+            vr1d = s.get("vol_ratio_1d")
+            dv1d = s.get("dollar_vol_1d")
+            vol_txt = ""
+            if dv1d is not None and dv1d > 0:
+                dv_s = f"${dv1d / 1e9:.2f}B" if dv1d >= 1e9 else (f"${dv1d / 1e6:.1f}M" if dv1d >= 1e6 else f"${dv1d / 1e3:.0f}K")
+                vol_txt = f" | Vol 1D: {dv_s}" + (f" ({vr1d:.2f}x)" if vr1d is not None else "")
+            elif vr1d is not None:
+                vol_txt = f" | VolR 1D: {vr1d:.2f}x"
             lines.append(
                 f"- {s['symbol']} [{state}]: Giá {s['current_price']:.2f} {s['currency']} | "
-                f"1D {s['change_1d_pct']:+.2f}% | Điểm {s['weighted_score']:+.1f} ({s['rating_5_tier']}) | "
+                f"1D {s['change_1d_pct']:+.2f}%{vol_txt} | Điểm {s['weighted_score']:+.1f} ({s['rating_5_tier']}) | "
                 f"Ngắn 15p-1H: {sh.get('short_weighted_score', 0):+.1f} | "
                 f"RSI 4H: {s.get('rsi_4h') or 'N/A'} | HT/KC: {s.get('support_near')}/{s.get('resistance_near')} | "
                 f"Trigger 1H: {s.get('trigger_1h')}"
                 if s.get("change_1d_pct") is not None
-                else f"- {s['symbol']} [{state}]: Giá {s['current_price']:.2f} | Điểm {s['weighted_score']:+.1f} ({s['rating_5_tier']})"
+                else f"- {s['symbol']} [{state}]: Giá {s['current_price']:.2f}{vol_txt} | Điểm {s['weighted_score']:+.1f} ({s['rating_5_tier']})"
             )
 
         lines.append("\n2. LỆNH ĐANG MỞ & PORTFOLIO HEAT:")

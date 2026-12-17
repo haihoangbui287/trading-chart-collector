@@ -141,12 +141,19 @@ def summarize_asset(
             alerts.append(f"RSI 1D quá mua ({snap_1d.rsi14:.1f})")
     if snap_1h and snap_1h.vol_ratio is not None and snap_1h.vol_ratio >= 1.8:
         alerts.append(f"Volume 1H bùng nổ ({snap_1h.vol_ratio:.1f}x)")
+    if snap_1d and snap_1d.vol_ratio is not None and snap_1d.vol_ratio >= 1.5:
+        alerts.append(f"Volume 1D đột biến ({snap_1d.vol_ratio:.1f}x)")
     if snap_4h and snap_4h.adx14 is not None and snap_4h.adx14 >= 28:
         alerts.append(f"Xu hướng 4H mạnh (ADX {snap_4h.adx14:.1f})")
     if snap_4h and snap_4h.trama_state == "TRAMA Đi ngang (Sideway)":
         alerts.append("TRAMA 4H Đi ngang (Nhiễu)")
     if snap_4h and snap_4h.sr_break_signal and ("Break" in snap_4h.sr_break_signal or "Fakeout" in snap_4h.sr_break_signal):
         alerts.append(f"4H {snap_4h.sr_break_signal}")
+
+    vol_1d = snap_1d.volume if (snap_1d and snap_1d.volume is not None) else (snap_4h.volume if snap_4h else None)
+    vol_ratio_1d = snap_1d.vol_ratio if (snap_1d and snap_1d.vol_ratio is not None) else (snap_4h.vol_ratio if snap_4h else None)
+    vol_ratio_4h = snap_4h.vol_ratio if snap_4h else None
+    dollar_vol_1d = round(float(vol_1d) * float(current_price), 2) if (vol_1d is not None and current_price > 0) else None
 
     sources = sorted({s.source for s in snapshots.values()})
     return AssetSummary(
@@ -178,6 +185,10 @@ def summarize_asset(
         tp2_price=tp2_price,
         alerts=" | ".join(alerts) if alerts else "Ổn định",
         source_summary=", ".join(sources),
+        volume_1d=round(float(vol_1d), 2) if vol_1d is not None else None,
+        vol_ratio_1d=round(float(vol_ratio_1d), 2) if vol_ratio_1d is not None else None,
+        vol_ratio_4h=round(float(vol_ratio_4h), 2) if vol_ratio_4h is not None else None,
+        dollar_vol_1d=dollar_vol_1d,
     )
 
 
