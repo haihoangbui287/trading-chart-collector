@@ -792,8 +792,17 @@ class OrdersStore:
 
         # Rank strictly among the 5 core methods with closed trades first
         ranked_closed = [r for r in by_strategy_rows if r.closed_orders > 0]
-        ranked_closed.sort(key=lambda r: (r.win_rate_pct, r.profit_factor, r.net_pnl_usd), reverse=True)
+        ranked_closed.sort(key=lambda r: (r.net_pnl_usd, r.profit_factor, r.win_rate_pct), reverse=True)
         best_strategy = ranked_closed[0].strategy if ranked_closed else ""
+        by_strategy_rows.sort(
+            key=lambda r: (
+                1 if r.total_orders > 0 else 0,
+                r.net_pnl_usd,
+                r.profit_factor,
+                r.win_rate_pct,
+            ),
+            reverse=True,
+        )
 
         return TradingPerformanceSummary(
             total_orders=total_orders,

@@ -922,33 +922,53 @@ function renderJournalTab(evaluatedActive) {
     <div class="perf-tile"><span>PF / Expectancy / MaxDD</span><strong class="mono">${fmtNum(p.profit_factor, 2)}</strong><small class="perf-sub muted">Exp <span class="${clsSign(p.expectancy_usd)}">${fmtSignedUsd(p.expectancy_usd || 0)}</span> · DD <span class="${Number(p.max_drawdown_usd || 0) > 0 ? "neg" : "muted"}">-$${fmtNum(p.max_drawdown_usd || 0, 0)}</span></small></div>
   `;
 
-  // Render 5-Strategy Leaderboard Table
-  const stratRows = p.by_strategy || [];
-  const bestCode = p.best_strategy || "";
+  // Render 7-Strategy Leaderboard Table sorted by Total Value Earned (Realized + Live PnL)
+  const rawStratRows = p.by_strategy || [];
+  const enrichedStrats = rawStratRows.map((r) => {
+    const stCode = String(r.strategy || "").toUpperCase();
+    const liveTotalPnl = liveTotalByStrat[stCode];
+    const liveRunnerPnl = liveUnbankedByStrat[stCode];
+    const hasLiveStrat = r.open_orders > 0 && liveTotalPnl !== undefined;
+    const realizedPnl = Number(r.net_pnl_usd || 0);
+    let totalValuePnl = realizedPnl;
+    if (hasLiveStrat && r.closed_orders === 0) {
+      totalValuePnl = Number(liveTotalPnl || 0);
+    } else if (hasLiveStrat && liveRunnerPnl !== undefined) {
+      totalValuePnl = realizedPnl + Number(liveRunnerPnl || 0);
+    }
+    return { r, stCode, liveTotalPnl, liveRunnerPnl, hasLiveStrat, realizedPnl, totalValuePnl };
+  });
+  enrichedStrats.sort((a, b) => {
+    const aHas = a.r.total_orders > 0 ? 1 : 0;
+    const bHas = b.r.total_orders > 0 ? 1 : 0;
+    if (bHas !== aHas) return bHas - aHas;
+    if (Math.abs(b.totalValuePnl - a.totalValuePnl) > 0.005) return b.totalValuePnl - a.totalValuePnl;
+    return Number(b.r.net_pnl_usd || 0) - Number(a.r.net_pnl_usd || 0);
+  });
+
+  const activeRanked = enrichedStrats.filter((x) => x.r.closed_orders > 0 || x.hasLiveStrat);
+  const topItem = activeRanked.length > 0 ? activeRanked[0] : null;
+  const bestCode = topItem ? topItem.r.strategy : (p.best_strategy || "");
   const bestBadgeEl = $("best-strategy-badge");
   if (bestBadgeEl) {
-    const bestRow = stratRows.find((r) => r.strategy === bestCode);
-    bestBadgeEl.textContent = bestRow
-      ? `🏆 Tốt nhất: ${bestRow.label} (${fmtNum(bestRow.win_rate_pct, 1)}% WR)`
-      : "Chưa có lệnh đóng để xếp hạng";
+    bestBadgeEl.textContent = topItem
+      ? `🏆 Top 1: ${topItem.r.label} (${fmtSignedUsd(topItem.totalValuePnl)})`
+      : "Chưa có lệnh để xếp hạng";
   }
   const stratBody = $("strategy-stats-tbody");
   if (stratBody) {
-    stratBody.innerHTML = stratRows.length
-      ? stratRows
-          .map((r) => {
-            const isBest = bestCode && r.strategy === bestCode;
+    stratBody.innerHTML = enrichedStrats.length
+      ? enrichedStrats
+          .map((item, idx) => {
+            const { r, liveTotalPnl, liveRunnerPnl, hasLiveStrat, realizedPnl } = item;
+            const isBest = Boolean(topItem && r.strategy === bestCode);
+            const hasActivity = r.closed_orders > 0 || hasLiveStrat;
             const wrCls = r.win_rate_pct >= 60 ? "" : r.win_rate_pct >= 40 ? "mid" : "low";
             const rankHtml = isBest
-              ? `<span class="badge badge-bull">🏆 Tốt nhất</span>`
-              : r.closed_orders > 0
-              ? `<span class="badge badge-neutral">Đang theo dõi</span>`
+              ? `<span class="badge badge-bull">🏆 Top 1</span>`
+              : hasActivity
+              ? `<span class="badge badge-neutral">#${idx + 1}</span>`
               : `<span class="muted">Chờ lệnh đóng</span>`;
-            const stCode = String(r.strategy || "").toUpperCase();
-            const liveTotalPnl = liveTotalByStrat[stCode];
-            const liveRunnerPnl = liveUnbankedByStrat[stCode];
-            const hasLiveStrat = r.open_orders > 0 && liveTotalPnl !== undefined;
-            const realizedPnl = Number(r.net_pnl_usd || 0);
             let pnlCellHtml = `<span class="${clsSign(realizedPnl)}"><strong>${fmtSignedUsd(realizedPnl)}</strong></span>`;
             if (hasLiveStrat && r.closed_orders === 0) {
               pnlCellHtml = `<span class="${clsSign(liveTotalPnl)}"><strong>${fmtSignedUsd(liveTotalPnl)}</strong></span><span class="pnl-live-tag">Live</span>`;

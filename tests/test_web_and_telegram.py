@@ -520,6 +520,14 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertAlmostEqual(by_code["SFP"].win_rate_pct, 100.0, places=1)
             self.assertAlmostEqual(by_code["VCP"].win_rate_pct, 50.0, places=1)
 
+            # Higher net PnL ($300 @ 33.3% WR) must rank #1 above lower net PnL ($200 @ 100% WR)
+            for pnl_v, st_lbl in ((340.0, "Chốt lời"), (-20.0, "Cắt lỗ"), (-20.0, "Cắt lỗ")):
+                oid_t = st.create_order({"symbol": "BTC", "timeframe": "1D", "direction": "Long / [TREND_EMA_1D]", "status": "Đang mở", "entry": 100.0, "sl": 95.0, "tp1": 110.0, "capital_usd": 1000.0, "strategy": "TREND_EMA_1D"})["id"]
+                st.update_order(oid_t, {"status": st_lbl, "exit_price": 110.0 if pnl_v > 0 else 95.0, "pnl_usd": pnl_v})
+            perf_pnl = st.summarize_performance()
+            self.assertEqual(perf_pnl.best_strategy, "TREND_EMA_1D")
+            self.assertEqual(perf_pnl.by_strategy[0].strategy, "TREND_EMA_1D")
+
             poller = TelegramBotPoller(
                 TelegramNotifier(bot_token="", chat_id=""),
                 lambda: {"updated_at_local": "2026-12-10 08:50", "performance": {"closed_orders": perf.closed_orders, "wins": perf.wins, "losses": perf.losses, "win_rate_pct": perf.win_rate_pct, "net_pnl_usd": perf.net_pnl_usd, "best_strategy": perf.best_strategy, "by_strategy": [r.__dict__ for r in perf.by_strategy]}},
@@ -784,7 +792,9 @@ class TestTelegramAndWeb(unittest.TestCase):
 
             perf = st.summarize_performance()
             strat_codes = [r.strategy for r in perf.by_strategy]
-            self.assertEqual(strat_codes, list(CORE_FIVE_STRATEGIES))
+            self.assertEqual(set(strat_codes), set(CORE_FIVE_STRATEGIES))
+            self.assertEqual(len(strat_codes), len(CORE_FIVE_STRATEGIES))
+            self.assertEqual(strat_codes[:2], ["SFP", "MEAN_REV"])
             self.assertNotIn("SHORT_15M_1H", strat_codes)
             self.assertNotIn("MULTI_TF_4H", strat_codes)
             self.assertIn(perf.best_strategy, set(CORE_FIVE_STRATEGIES))
