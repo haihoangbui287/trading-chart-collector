@@ -56,6 +56,19 @@ function fmtCompactVol(val, isUsd = false) {
   return `${pfx}${n.toFixed(0)}`;
 }
 
+function updateBrowserTabTitle(sym = state.selectedSymbol, priceOverride = null) {
+  if (!sym) return;
+  const sums = (state.snapshot && state.snapshot.summaries) || [];
+  const info = sums.find((x) => x.symbol === sym) || (state.assetDetail && state.assetDetail.summary) || null;
+  const price = priceOverride ?? state.livePrices[sym] ?? (info && info.current_price);
+  if (price === null || price === undefined || Number.isNaN(Number(price))) {
+    document.title = `${sym} — Trading Desk 24/7`;
+    return;
+  }
+  const quote = info && info.category === "crypto" ? "USDT" : (info && info.currency) || (sym === "FPT" ? "VND" : "USD");
+  document.title = `${fmtPrice(price, sym)} | ${sym}/${quote}`;
+}
+
 function clsSign(val) {
   if (val === null || val === undefined) return "";
   return Number(val) > 0 ? "pos" : Number(val) < 0 ? "neg" : "";
@@ -1180,6 +1193,7 @@ function renderJournalTab(evaluatedActive) {
 async function selectAsset(symbol) {
   state.selectedSymbol = symbol;
   state.hoverCandleIdx = null;
+  updateBrowserTabTitle(symbol);
   const quickSel = $("quick-jump-select");
   if (quickSel) quickSel.value = symbol;
   document.querySelectorAll("#overview-tbody tr[data-symbol]").forEach((tr) => {
@@ -1560,9 +1574,12 @@ function applyLivePriceTick(sym, price) {
     }
   });
 
-  if (state.selectedSymbol === sym && state.assetDetail) {
-    $("drawer-price").textContent = `${fmtPrice(price, sym)} ${state.assetDetail.summary ? state.assetDetail.summary.currency : ""}`;
-    renderPriceLadder(state.assetDetail.summary, price, sym);
+  if (state.selectedSymbol === sym) {
+    updateBrowserTabTitle(sym, price);
+    if (state.assetDetail) {
+      $("drawer-price").textContent = `${fmtPrice(price, sym)} ${state.assetDetail.summary ? state.assetDetail.summary.currency : ""}`;
+      renderPriceLadder(state.assetDetail.summary, price, sym);
+    }
   }
   $("price-time").textContent = new Date().toTimeString().slice(0, 8);
 }
