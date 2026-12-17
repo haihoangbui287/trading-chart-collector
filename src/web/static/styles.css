@@ -57,8 +57,8 @@ body {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 16px;
-  padding: 10px 22px;
+  gap: 8px 10px;
+  padding: 8px 18px;
   background: var(--canvas);
   border-bottom: 1px solid var(--line);
 }
@@ -152,12 +152,12 @@ body {
 .macro-chip {
   display: flex;
   align-items: baseline;
-  gap: 6px;
-  padding: 5px 11px;
+  gap: 5px;
+  padding: 4px 8px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--surface);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .macro-chip span {
@@ -166,7 +166,13 @@ body {
 
 .top-actions {
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 5px;
+}
+
+.top-actions .btn-sm {
+  padding: 5px 9px;
+  font-size: 11.5px;
 }
 
 /* Buttons */
@@ -413,14 +419,14 @@ body {
 .rankings-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
+  gap: 10px;
 }
 
 .rank-card {
   background: var(--canvas);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
-  padding: 16px 14px 12px;
+  padding: 12px 10px 10px;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -430,28 +436,29 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: 6px;
+  margin-bottom: 10px;
   padding: 0 4px;
 }
 
 .rank-card-head h2 {
   margin: 0;
-  font-size: 15.5px;
+  font-size: 14px;
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--ink);
+  white-space: nowrap;
 }
 
 .rank-select {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 7px;
   border: 1px solid var(--line-strong);
   background: var(--canvas);
   color: var(--ink);
   font-family: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   transition: border-color 120ms ease;
@@ -465,11 +472,11 @@ body {
 
 .rank-cols {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 0.95fr);
+  grid-template-columns: 18px minmax(0, 1.2fr) minmax(0, 0.95fr) minmax(0, 0.85fr);
   align-items: center;
-  gap: 6px;
-  padding: 0 8px 8px;
-  font-size: 11.5px;
+  gap: 4px;
+  padding: 0 6px 6px;
+  font-size: 11px;
   font-weight: 500;
   color: var(--dim);
 }
@@ -490,16 +497,16 @@ body {
   border: 1px solid transparent;
   background: transparent;
   width: 100%;
-  min-height: 38px;
-  padding: 5px 8px;
+  min-height: 34px;
+  padding: 4px 6px;
   border-radius: 8px;
   display: grid;
-  grid-template-columns: 22px minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 0.95fr);
+  grid-template-columns: 18px minmax(0, 1.2fr) minmax(0, 0.95fr) minmax(0, 0.85fr);
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   color: var(--ink);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
   transition: background 100ms ease, border-color 100ms ease;
@@ -635,7 +642,7 @@ body {
   transition: width 260ms ease;
 }
 
-@media (max-width: 1280px) {
+@media (max-width: 960px) {
   .rankings-grid {
     grid-template-columns: 1fr;
   }

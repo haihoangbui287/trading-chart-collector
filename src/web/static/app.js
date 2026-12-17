@@ -296,7 +296,7 @@ function _renderRankList(containerId, items, mode) {
     return;
   }
   box.innerHTML = items
-    .slice(0, 8)
+    .slice(0, 6)
     .map((s, idx) => {
       const sym = s.symbol;
       const price = state.livePrices[sym] ?? s.current_price;
@@ -1373,7 +1373,7 @@ function drawCandlestickAndRsi(tfData, sym) {
   }
 
   // S1 / R1 dashed reference levels
-  const drawRefLine = (val, color, label, below = false) => {
+  const drawRefLine = (val, color, label, below = false, labelOffsetX = 4) => {
     if (!val || val < minP || val > maxP) return;
     const y = yOf(val);
     ctx.save();
@@ -1385,13 +1385,13 @@ function drawCandlestickAndRsi(tfData, sym) {
     ctx.lineTo(width - padR, y);
     ctx.stroke();
     ctx.fillStyle = color;
-    ctx.fillText(label, padL + 4, below ? y + 11 : y - 4);
+    ctx.fillText(label, padL + labelOffsetX, below ? y + 11 : y - 4);
     ctx.restore();
   };
-  drawRefLine(tfData.r1, "rgba(240, 93, 94, 0.72)", `R1 ${fmtPrice(tfData.r1, sym)}`, false);
-  drawRefLine(tfData.s1, "rgba(34, 197, 139, 0.72)", `S1 ${fmtPrice(tfData.s1, sym)}`, true);
-  drawRefLine(tfData.sr_resistance, "rgba(251, 113, 133, 0.85)", `LuxRes ${fmtPrice(tfData.sr_resistance, sym)}`, false);
-  drawRefLine(tfData.sr_support, "rgba(45, 212, 191, 0.85)", `LuxSup ${fmtPrice(tfData.sr_support, sym)}`, true);
+  drawRefLine(tfData.r1, "rgba(246, 70, 93, 0.72)", `R1 ${fmtPrice(tfData.r1, sym)}`, false, 4);
+  drawRefLine(tfData.s1, "rgba(14, 203, 129, 0.72)", `S1 ${fmtPrice(tfData.s1, sym)}`, true, 4);
+  drawRefLine(tfData.sr_resistance, "rgba(251, 113, 133, 0.85)", `LuxRes ${fmtPrice(tfData.sr_resistance, sym)}`, false, 118);
+  drawRefLine(tfData.sr_support, "rgba(45, 212, 191, 0.85)", `LuxSup ${fmtPrice(tfData.sr_support, sym)}`, true, 118);
 
   // Volume Histogram + Candlesticks
   candles.forEach((c, idx) => {
