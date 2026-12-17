@@ -24,6 +24,7 @@ class AssetConfig:
     timeframes: tuple[str, ...]
     price_decimals: int = 2
     binance_symbol: str | None = None
+    binance_futures_symbol: str | None = None
     okx_spot: str | None = None
     okx_swap: str | None = None
     yahoo_symbol: str | None = None
@@ -40,6 +41,7 @@ class AssetConfig:
             timeframes=tuple(data.get("timeframes", ["1H", "4H", "1D", "1W", "1M"])),
             price_decimals=int(data.get("price_decimals", 2)),
             binance_symbol=data.get("binance_symbol"),
+            binance_futures_symbol=data.get("binance_futures_symbol"),
             okx_spot=data.get("okx_spot"),
             okx_swap=data.get("okx_swap"),
             yahoo_symbol=data.get("yahoo_symbol"),

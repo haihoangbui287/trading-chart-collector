@@ -22,6 +22,13 @@ BINANCE_ENDPOINTS = (
     ("Binance Spot", "https://api.binance.com"),
 )
 
+# Binance USDⓈ-M Futures (perpetual) endpoints; primary source for assets with binance_futures_symbol.
+BINANCE_FUTURES_ENDPOINTS = (
+    ("Binance Futures", "https://fapi.binance.com"),
+    ("Binance Futures", "https://fapi1.binance.com"),
+    ("Binance Futures", "https://fapi2.binance.com"),
+)
+
 BINANCE_TF_MAP = {
     "15M": "15m",
     "30M": "30m",
@@ -51,9 +58,10 @@ def _fetch_binance_klines(
     display_symbol: str,
     timeframe: str,
     limit: int = 300,
+    futures: bool = False,
 ) -> OHLCVSeries:
     interval = BINANCE_TF_MAP[timeframe]
-    url = f"{base_url}/api/v3/klines"
+    url = f"{base_url}/fapi/v1/klines" if futures else f"{base_url}/api/v3/klines"
     raw = get_json(session, url, params={"symbol": binance_symbol, "interval": interval, "limit": limit})
     if not isinstance(raw, list) or not raw:
         raise RuntimeError(f"{source_name} returned empty klines for {binance_symbol} {timeframe}")
@@ -92,6 +100,7 @@ def _fetch_okx_candles(
     display_symbol: str,
     timeframe: str,
     limit: int = 300,
+    source_label: str = "OKX",
 ) -> OHLCVSeries:
     bar = OKX_TF_MAP[timeframe]
     url = "https://www.okx.com/api/v5/market/candles"
@@ -122,7 +131,7 @@ def _fetch_okx_candles(
     return OHLCVSeries(
         symbol=display_symbol,
         timeframe=timeframe,
-        source="OKX",
+        source=source_label,
         df=df,
         market_state="24/7",
         latest_quote_price=float(df["close"].iloc[-1]),
@@ -137,6 +146,35 @@ def fetch_crypto_timeframe(
 ) -> OHLCVSeries:
     """Fetch crypto OHLCV with multi-exchange fallback (Binance Vision -> Binance -> OKX -> Yahoo)."""
     errors: list[str] = []
+
+    if asset.binance_futures_symbol:
+        # Futures-priced asset (e.g. XAU = Binance XAUUSDT perpetual). Never mix in spot (XAUT) prices silently.
+        for source_name, base_url in BINANCE_FUTURES_ENDPOINTS:
+            try:
+                return _fetch_binance_klines(
+                    session,
+                    base_url,
+                    source_name,
+                    asset.binance_futures_symbol,
+                    asset.symbol,
+                    timeframe,
+                    limit=limit,
+                    futures=True,
+                )
+            except Exception as exc:
+                errors.append(f"{source_name} {base_url}: {exc}")
+        if asset.okx_swap:
+            try:
+                label = f"OKX {asset.okx_swap} FALLBACK (not Binance {asset.binance_futures_symbol})"
+                logger.warning(
+                    "Binance Futures klines failed for %s %s; using %s", asset.symbol, timeframe, label
+                )
+                return _fetch_okx_candles(
+                    session, asset.okx_swap, asset.symbol, timeframe, limit=limit, source_label=label
+                )
+            except Exception as exc:
+                errors.append(f"OKX swap: {exc}")
+        raise RuntimeError(f"All futures sources failed for {asset.symbol} {timeframe}: {' | '.join(errors)}")
 
     if asset.binance_symbol:
         for source_name, base_url in BINANCE_ENDPOINTS:

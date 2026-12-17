@@ -8,6 +8,7 @@ const state = {
   livePrices: {},
   prevPrices: {},
   wsConnected: false,
+  wsFuturesConnected: false,
   sseConnected: false,
   categoryFilter: "all",
   rankFilters: { hot: "all", gain: "all", lose: "all" },
@@ -24,10 +25,19 @@ const BINANCE_STREAMS = {
   ETHUSDT: "ETH",
   SOLUSDT: "SOL",
   BNBUSDT: "BNB",
-  XAUTUSDT: "XAU",
 };
 
-const WS_LIVE_SYMS = new Set(Object.values(BINANCE_STREAMS));
+// Binance USDⓈ-M Futures perpetual streams (fstream): XAU = XAUUSDT perp (matches the futures contract traded).
+const BINANCE_FUTURES_STREAMS = {
+  XAUUSDT: "XAU",
+};
+
+const WS_SPOT_SYMS = new Set(Object.values(BINANCE_STREAMS));
+const WS_FUTURES_SYMS = new Set(Object.values(BINANCE_FUTURES_STREAMS));
+
+function isWsLive(sym) {
+  return (state.wsConnected && WS_SPOT_SYMS.has(sym)) || (state.wsFuturesConnected && WS_FUTURES_SYMS.has(sym));
+}
 
 const $ = (id) => document.getElementById(id);
 
@@ -69,7 +79,7 @@ function updateBrowserTabTitle(sym = state.selectedSymbol, priceOverride = null)
     return;
   }
   const quote = (info && (info.category === "crypto" || sym === "XAU")) ? "USDT" : (info && info.currency) || (sym === "FPT" ? "VND" : "USD");
-  document.title = `${fmtPrice(price, sym)} | ${sym === "XAU" ? "XAUT" : sym}/${quote}`;
+  document.title = `${fmtPrice(price, sym)} | ${sym === "XAU" ? "XAUUSDT" : sym}/${quote}`;
 }
 
 function clsSign(val) {
@@ -206,12 +216,12 @@ function showToast(msg) {
 function updateConnStatus() {
   const dot = $("conn-dot");
   const label = $("conn-label");
-  if (state.wsConnected && state.sseConnected) {
+  if ((state.wsConnected || state.wsFuturesConnected) && state.sseConnected) {
     dot.className = "dot live";
     label.textContent = "Trực tuyến (Binance WS + SSE 23/5)";
-  } else if (state.sseConnected || state.wsConnected) {
+  } else if (state.sseConnected || state.wsConnected || state.wsFuturesConnected) {
     dot.className = "dot live";
-    label.textContent = state.wsConnected ? "Binance WS trực tuyến" : "Luồng SSE trực tuyến";
+    label.textContent = (state.wsConnected || state.wsFuturesConnected) ? "Binance WS trực tuyến" : "Luồng SSE trực tuyến";
   } else {
     dot.className = "dot err";
     label.textContent = "Đang kết nối lại...";
@@ -1607,6 +1617,41 @@ function applyLivePriceTick(sym, price) {
   $("price-time").textContent = new Date().toTimeString().slice(0, 8);
 }
 
+function connectBinanceFuturesWS() {
+  const streams = Object.keys(BINANCE_FUTURES_STREAMS)
+    .map((s) => `${s.toLowerCase()}@miniTicker`)
+    .join("/");
+  let ws;
+  try {
+    ws = new WebSocket(`wss://fstream.binance.com/stream?streams=${streams}`);
+  } catch (_) {
+    return;
+  }
+  ws.onopen = () => {
+    state.wsFuturesConnected = true;
+    updateConnStatus();
+  };
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      const d = msg.data;
+      if (!d || !d.s || !d.c) return;
+      const sym = BINANCE_FUTURES_STREAMS[d.s];
+      if (!sym) return;
+      applyLivePriceTick(sym, Number(d.c));
+      if (state.snapshot && state.snapshot.active_orders && state.snapshot.active_orders.some((o) => o.symbol === sym)) {
+        renderOrdersAndHeat();
+      }
+    } catch (_) {}
+  };
+  ws.onclose = () => {
+    state.wsFuturesConnected = false;
+    updateConnStatus();
+    setTimeout(connectBinanceFuturesWS, 5000);
+  };
+  ws.onerror = () => ws.close();
+}
+
 function connectBinanceWS() {
   const streams = Object.keys(BINANCE_STREAMS)
     .map((s) => `${s.toLowerCase()}@miniTicker`)
@@ -1654,7 +1699,7 @@ function connectSSE() {
       const oldUpdated = state.snapshot ? state.snapshot.updated_at_local : "";
       if (data.live_prices) {
         Object.entries(data.live_prices).forEach(([sym, p]) => {
-          if (state.wsConnected && WS_LIVE_SYMS.has(sym)) return;
+          if (isWsLive(sym)) return;
           applyLivePriceTick(sym, Number(p));
         });
       }
@@ -1697,7 +1742,7 @@ async function loadSnapshot() {
     const snap = await res.json();
     state.snapshot = snap;
     Object.entries(snap.live_prices || {}).forEach(([sym, p]) => {
-      if (!(state.wsConnected && WS_LIVE_SYMS.has(sym))) {
+      if (!isWsLive(sym)) {
         state.livePrices[sym] = Number(p);
       }
     });
@@ -2151,4 +2196,5 @@ if ($("password-form")) {
 checkAuthStatus();
 loadSnapshot();
 connectBinanceWS();
+connectBinanceFuturesWS();
 connectSSE();

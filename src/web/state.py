@@ -101,7 +101,7 @@ def fetch_fast_live_prices(session: Any, config: AppConfig) -> dict[str, float]:
     """Fetch fast live spot/23x5 prices for all tracked assets (~1-2 seconds total)."""
     prices: dict[str, float] = {}
 
-    # 1. Binance 24/7 assets (Crypto + XAU/XAUTUSDT) via Binance Vision -> OKX fallback
+    # 1. Binance 24/7 assets (Crypto spot) via Binance Vision -> OKX fallback
     crypto_assets = [a for a in config.assets if a.binance_symbol]
     if crypto_assets:
         try:
@@ -135,8 +135,27 @@ def fetch_fast_live_prices(session: Any, config: AppConfig) -> dict[str, float]:
             except Exception:
                 pass
 
+    # 1b. Binance USDⓈ-M Futures perpetual assets (XAU = XAUUSDT). No spot/OKX/Yahoo fallback: a stale or
+    # missing price is better than silently mixing in spot (XAUT) prices.
+    futures_assets = [a for a in config.assets if a.binance_futures_symbol]
+    for a in futures_assets:
+        for host in ("fapi.binance.com", "fapi1.binance.com", "fapi2.binance.com"):
+            try:
+                resp = session.get(
+                    f"https://{host}/fapi/v1/ticker/price",
+                    params={"symbol": a.binance_futures_symbol},
+                    timeout=5.0,
+                )
+                if resp.status_code == 200:
+                    px = resp.json().get("price")
+                    if px:
+                        prices[a.symbol] = float(px)
+                        break
+            except Exception as exc:
+                logger.debug("Fast Binance futures ticker %s failed on %s: %s", a.symbol, host, exc)
+
     # 2. US 23/5 Stocks & Yahoo-only Commodities via Yahoo Spark in chunks of 15
-    us_assets = [a for a in config.assets if a.category in {"us_stock", "commodity"} and not a.binance_symbol and a.yahoo_symbol]
+    us_assets = [a for a in config.assets if a.category in {"us_stock", "commodity"} and not a.binance_symbol and not a.binance_futures_symbol and a.yahoo_symbol]
     for idx in range(0, len(us_assets), 15):
         chunk = us_assets[idx : idx + 15]
         try:
@@ -312,7 +331,7 @@ class MarketStateService:
         self.bot_poller.stop()
 
     def _collect_asset_series(self, session: Any, asset: AssetConfig) -> dict[str, Any]:
-        if asset.category == "crypto" or asset.binance_symbol:
+        if asset.category == "crypto" or asset.binance_symbol or asset.binance_futures_symbol:
             return fetch_crypto_all(session, asset)
         if asset.category in {"us_stock", "macro_yahoo", "commodity"}:
             return fetch_equity_or_macro_all(session, asset)
