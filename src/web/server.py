@@ -13,13 +13,14 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from src.config import load_config
 from src.sheets.webhook_client import AppsScriptWebhookClient
 from src.telegram.bot import format_orders_html, format_summary_html
+from src.web.auth import SESSION_COOKIE_NAME, WebAuthManager
 from src.web.state import MarketStateService
 
 logging.basicConfig(
@@ -77,9 +78,42 @@ class SettingsUpdateRequest(BaseModel):
     max_open_positions: int | None = Field(default=None, ge=1, le=15)
 
 
-def create_app(service: MarketStateService | None = None, enable_background: bool = True) -> FastAPI:
-    """Create configured FastAPI app (accepts injected service for unit tests)."""
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=60)
+    password: str = Field(..., min_length=1, max_length=200)
+    remember: bool = True
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=200)
+    new_password: str = Field(..., min_length=6, max_length=200)
+    new_username: str | None = Field(default=None, min_length=2, max_length=40)
+
+
+_PUBLIC_EXACT_PATHS = frozenset({
+    "/login",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/auth/status",
+    "/api/health",
+})
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for")
+    if fwd:
+        return fwd.split(",")[0].strip() or "unknown"
+    return request.client.host if request.client else "unknown"
+
+
+def create_app(
+    service: MarketStateService | None = None,
+    enable_background: bool = True,
+    auth_manager: WebAuthManager | None = None,
+) -> FastAPI:
+    """Create configured FastAPI app (accepts injected service & auth manager for unit tests)."""
     state_service = service or MarketStateService(config=load_config(), enable_background=enable_background)
+    auth = auth_manager or WebAuthManager()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -91,20 +125,129 @@ def create_app(service: MarketStateService | None = None, enable_background: boo
 
     app = FastAPI(title="Trading Desk Realtime", version="1.0.0", lifespan=lifespan)
     app.state.market_service = state_service
+    app.state.auth_manager = auth
+
+    @app.middleware("http")
+    async def auth_gate_middleware(request: Request, call_next):
+        if not auth.is_enabled:
+            request.state.auth_user = auth.username
+            return await call_next(request)
+
+        token = request.cookies.get(SESSION_COOKIE_NAME)
+        user = auth.verify_session_token(token)
+        request.state.auth_user = user
+
+        path = request.url.path
+        if path in _PUBLIC_EXACT_PATHS:
+            return await call_next(request)
+
+        if user:
+            return await call_next(request)
+
+        if path.startswith("/api/") or path.startswith("/static/"):
+            return JSONResponse(
+                {"detail": "Vui lòng đăng nhập để truy cập."},
+                status_code=401,
+                headers={"Cache-Control": "no-store"},
+            )
+        return RedirectResponse(url="/login", status_code=302, headers={"Cache-Control": "no-store"})
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/login", response_class=HTMLResponse)
+    async def login_page(request: Request) -> Any:
+        if (not auth.is_enabled) or getattr(request.state, "auth_user", None):
+            return RedirectResponse(url="/", status_code=302)
+        login_path = STATIC_DIR / "login.html"
+        if not login_path.exists():
+            return HTMLResponse("<h1>Trang đăng nhập chưa được khởi tạo</h1>", status_code=503)
+        return FileResponse(login_path, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/auth/status")
+    def auth_status(request: Request) -> dict[str, Any]:
+        user = getattr(request.state, "auth_user", None)
+        return {
+            "enabled": auth.is_enabled,
+            "authenticated": bool(user) if auth.is_enabled else True,
+            "username": user if (user or not auth.is_enabled) else None,
+        }
+
+    @app.post("/api/auth/login")
+    def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
+        ip = _client_ip(request)
+        limited, retry_after = auth.is_rate_limited(ip)
+        if limited:
+            return JSONResponse(
+                {"detail": f"Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau {retry_after} giây."},
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+        ok, info = auth.authenticate(body.username, body.password, client_ip=ip)
+        if not ok:
+            return JSONResponse({"detail": info}, status_code=401)
+        token, ttl_sec = auth.create_session_token(info, remember=body.remember)
+        resp = JSONResponse({"ok": True, "username": info})
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            max_age=ttl_sec,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            secure=request.url.scheme == "https",
+        )
+        return resp
+
+    @app.post("/api/auth/logout")
+    def auth_logout() -> JSONResponse:
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        return resp
+
+    @app.post("/api/auth/change-password")
+    def auth_change_password(body: ChangePasswordRequest, request: Request) -> JSONResponse:
+        if auth.is_enabled and not getattr(request.state, "auth_user", None):
+            return JSONResponse({"detail": "Vui lòng đăng nhập trước."}, status_code=401)
+        ok, info = auth.change_password(
+            current_password=body.current_password,
+            new_password=body.new_password,
+            new_username=body.new_username,
+        )
+        if not ok:
+            return JSONResponse({"detail": info}, status_code=400)
+        token, ttl_sec = auth.create_session_token(info, remember=True)
+        resp = JSONResponse({"ok": True, "username": info, "message": "Đã cập nhật mật khẩu thành công."})
+        resp.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=token,
+            max_age=ttl_sec,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            secure=request.url.scheme == "https",
+        )
+        return resp
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> Any:
         index_path = STATIC_DIR / "index.html"
         if not index_path.exists():
             return HTMLResponse("<h1>Trading Desk UI chưa được khởi tạo</h1>", status_code=503)
-        return FileResponse(index_path)
+        return FileResponse(index_path, headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/health")
-    def health() -> dict[str, Any]:
-        return state_service.get_health_payload()
+    def health(request: Request) -> dict[str, Any]:
+        payload = state_service.get_health_payload()
+        if auth.is_enabled and not getattr(request.state, "auth_user", None):
+            return {
+                "ok": payload.get("ok", True),
+                "assets_ok": payload.get("assets_ok", 0),
+                "assets_total": payload.get("assets_total", 0),
+                "refresh_in_progress": payload.get("refresh_in_progress", False),
+                "auth_required": True,
+            }
+        return payload
 
     @app.get("/api/snapshot")
     def snapshot() -> dict[str, Any]:

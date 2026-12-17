@@ -189,7 +189,7 @@ class TestTelegramAndWeb(unittest.TestCase):
             # Health & homepage
             r_home = client.get("/")
             self.assertEqual(r_home.status_code, 200)
-            self.assertIn("Bảng điều khiển giao dịch 24/7", r_home.text)
+            self.assertIn("Trading Desk 24/7", r_home.text)
 
             r_health = client.get("/api/health")
             self.assertEqual(r_health.status_code, 200)
@@ -1633,6 +1633,90 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertGreater(partial, 40.0)
             closed = st.update_order(ord_tp1["id"], {"status": "Đóng tay", "exit_price": 796.2})
             self.assertGreater(float(closed["pnl_usd"]), partial + 20.0)
+
+    def test_web_login_gate_and_password_change(self) -> None:
+        import json
+        from src.web.auth import WebAuthManager, hash_password
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "auth_config.json"
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "enabled": True,
+                        "username": "haihoang",
+                        "password_hash": hash_password("Secret@2026"),
+                        "secret": "unit-test-secret-key-1234567890",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            store = OrdersStore(db_path=Path(tmp) / "orders.db")
+            svc = MarketStateService(
+                config=load_config(),
+                orders_store=store,
+                enable_background=False,
+            )
+            auth_mgr = WebAuthManager(config_path=cfg_path, max_attempts=3, window_sec=60)
+            app = create_app(service=svc, enable_background=False, auth_manager=auth_mgr)
+            client = TestClient(app)
+
+            # Unauthenticated visitor is redirected on / and blocked on /api/* and /static/*
+            r_root = client.get("/", follow_redirects=False)
+            self.assertEqual(r_root.status_code, 302)
+            self.assertEqual(r_root.headers.get("location"), "/login")
+
+            r_login_page = client.get("/login")
+            self.assertEqual(r_login_page.status_code, 200)
+            self.assertIn("Đăng nhập", r_login_page.text)
+
+            self.assertEqual(client.get("/api/snapshot").status_code, 401)
+            self.assertEqual(client.get("/api/orders").status_code, 401)
+            self.assertEqual(client.get("/static/app.js").status_code, 401)
+
+            # /api/health remains minimal & public for KeepAlive without leaking sheet_sync/orders
+            r_health = client.get("/api/health")
+            self.assertEqual(r_health.status_code, 200)
+            h_json = r_health.json()
+            self.assertTrue(h_json["ok"])
+            self.assertTrue(h_json["auth_required"])
+            self.assertNotIn("sheet_sync", h_json)
+
+            # Wrong password rejected
+            r_bad = client.post("/api/auth/login", json={"username": "haihoang", "password": "wrong"})
+            self.assertEqual(r_bad.status_code, 401)
+
+            # Valid login sets HttpOnly cookie and unlocks UI + APIs
+            r_ok = client.post("/api/auth/login", json={"username": "haihoang", "password": "Secret@2026", "remember": True})
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertTrue(r_ok.json()["ok"])
+            old_cookie = client.cookies.get("td_session")
+            self.assertTrue(old_cookie)
+
+            r_home = client.get("/")
+            self.assertEqual(r_home.status_code, 200)
+            self.assertIn("rankings-grid", r_home.text)
+            self.assertIn("rank-hot-list", r_home.text)
+            self.assertIn("breadth-card", r_home.text)
+
+            self.assertEqual(client.get("/api/snapshot").status_code, 200)
+            r_st = client.get("/api/auth/status")
+            self.assertEqual(r_st.status_code, 200)
+            self.assertTrue(r_st.json()["authenticated"])
+            self.assertEqual(r_st.json()["username"], "haihoang")
+
+            # Change password invalidates old session token & keeps current client logged in
+            r_chg = client.post(
+                "/api/auth/change-password",
+                json={"current_password": "Secret@2026", "new_password": "NewStrong#2027", "new_username": "haihoang"},
+            )
+            self.assertEqual(r_chg.status_code, 200)
+            self.assertIsNone(auth_mgr.verify_session_token(old_cookie))
+            self.assertEqual(client.get("/api/snapshot").status_code, 200)
+
+            # Logout locks the session again
+            self.assertEqual(client.post("/api/auth/logout").status_code, 200)
+            self.assertEqual(client.get("/api/snapshot").status_code, 401)
 
 
 if __name__ == "__main__":

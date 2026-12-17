@@ -3,18 +3,20 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bảng điều khiển giao dịch 24/7 — Crypto, Cổ phiếu Mỹ 23/5 & FPT</title>
+  <title>Trading Desk 24/7 — Xếp hạng &amp; Biểu đồ Thị trường</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261211d" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261217c" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark" aria-hidden="true"></div>
+      <div class="brand-diamond" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 2L6.6 7.4l2.1 2.1L12 6.2l3.3 3.3 2.1-2.1L12 2zm-7.9 7.9L2 12l2.1 2.1L6.2 12 4.1 9.9zm15.8 0L17.8 12l2.1 2.1L22 12l-2.1-2.1zM12 9.5L9.5 12 12 14.5 14.5 12 12 9.5zm-3.3 5l-2.1 2.1L12 22l5.4-5.4-2.1-2.1L12 17.8l-3.3-3.3z"/></svg>
+      </div>
       <div>
-        <h1>Bảng điều khiển giao dịch 24/7</h1>
+        <h1>Trading Desk 24/7</h1>
         <div class="status-line">
           <span class="dot" id="conn-dot"></span>
           <span id="conn-label">Đang kết nối luồng giá...</span>
@@ -35,6 +37,10 @@
     <div class="top-actions">
       <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-prompt">Chép prompt Gemini</button>
       <button type="button" class="btn btn-primary btn-sm" id="btn-refresh">Làm mới đồ thị</button>
+      <div class="acct-group" id="auth-actions" hidden>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-change-pwd" title="Đổi mật khẩu đăng nhập">Mật khẩu</button>
+        <button type="button" class="btn btn-danger btn-sm" id="btn-logout" title="Đăng xuất phiên làm việc">Đăng xuất</button>
+      </div>
     </div>
   </header>
 
@@ -42,7 +48,7 @@
     <section class="main-pane">
       <div class="pane-toolbar">
         <nav class="tab-bar" role="tablist" aria-label="Chế độ xem thị trường">
-          <button type="button" class="tab-btn active" data-tab="overview" role="tab" aria-selected="true">Tổng quan &amp; Biểu đồ</button>
+          <button type="button" class="tab-btn active" data-tab="overview" role="tab" aria-selected="true">Xếp hạng &amp; Biểu đồ</button>
           <button type="button" class="tab-btn" data-tab="short" role="tab" aria-selected="false">Khung ngắn 15p–30p–1H</button>
           <button type="button" class="tab-btn" data-tab="macro" role="tab" aria-selected="false">Vĩ mô &amp; Phái sinh</button>
           <button type="button" class="tab-btn" data-tab="journal" role="tab" aria-selected="false">Nhật ký &amp; Hiệu suất</button>
@@ -74,16 +80,88 @@
         </div>
       </div>
 
-      <!-- TAB 1: OVERVIEW (HEATMAP + VISUAL MATRIX + INTERACTIVE CHART STUDIO) -->
+      <!-- TAB 1: OVERVIEW (BINANCE-INSPIRED RANKINGS + BREADTH + INTERACTIVE CHART + LEDGER) -->
       <div class="tab-panel active" id="panel-overview">
-        <!-- Visual Market Heatmap (Compact Horizontal Scroll Strip) -->
-        <section class="heatmap-section" aria-label="Bản đồ nhiệt nhanh các tài sản">
-          <div class="heatmap-rail-wrap">
-            <button type="button" class="heatmap-scroll-btn" id="btn-heat-left" aria-label="Cuộn trái">‹</button>
-            <div class="heatmap-grid" id="heatmap-grid">
-              <div class="empty-box" style="width: 100%">Đang tải dữ liệu bản đồ nhiệt...</div>
+        <!-- 3-Column Rankings Grid (Hot Signals, Top Gainers, Top Losers) -->
+        <section class="rankings-section" aria-label="Bảng xếp hạng thị trường">
+          <div class="rankings-grid">
+            <article class="rank-card">
+              <div class="rank-card-head">
+                <h2>Tín hiệu nổi bật</h2>
+                <select class="rank-select" id="rank-cat-hot" aria-label="Lọc nhóm Tín hiệu nổi bật">
+                  <option value="all">Tất cả</option>
+                  <option value="us_stock">Mỹ 23/5</option>
+                  <option value="crypto">Crypto</option>
+                  <option value="commodity">Vàng</option>
+                  <option value="vn_stock">VN</option>
+                </select>
+              </div>
+              <div class="rank-cols">
+                <span class="rc-rank">#</span>
+                <span class="rc-name">Tên</span>
+                <span class="rc-price">Giá</span>
+                <span class="rc-metric">Hội tụ</span>
+              </div>
+              <div class="rank-list" id="rank-hot-list">
+                <div class="empty-box">Đang tải dữ liệu...</div>
+              </div>
+            </article>
+
+            <article class="rank-card">
+              <div class="rank-card-head">
+                <h2>Tăng mạnh 1D</h2>
+                <select class="rank-select" id="rank-cat-gain" aria-label="Lọc nhóm Tăng mạnh">
+                  <option value="all">Tất cả</option>
+                  <option value="us_stock">Mỹ 23/5</option>
+                  <option value="crypto">Crypto</option>
+                  <option value="commodity">Vàng</option>
+                  <option value="vn_stock">VN</option>
+                </select>
+              </div>
+              <div class="rank-cols">
+                <span class="rc-rank">#</span>
+                <span class="rc-name">Tên</span>
+                <span class="rc-price">Giá</span>
+                <span class="rc-metric">Biến động 1D</span>
+              </div>
+              <div class="rank-list" id="rank-gain-list">
+                <div class="empty-box">Đang tải dữ liệu...</div>
+              </div>
+            </article>
+
+            <article class="rank-card">
+              <div class="rank-card-head">
+                <h2>Giảm mạnh 1D</h2>
+                <select class="rank-select" id="rank-cat-lose" aria-label="Lọc nhóm Giảm mạnh">
+                  <option value="all">Tất cả</option>
+                  <option value="us_stock">Mỹ 23/5</option>
+                  <option value="crypto">Crypto</option>
+                  <option value="commodity">Vàng</option>
+                  <option value="vn_stock">VN</option>
+                </select>
+              </div>
+              <div class="rank-cols">
+                <span class="rc-rank">#</span>
+                <span class="rc-name">Tên</span>
+                <span class="rc-price">Giá</span>
+                <span class="rc-metric">Biến động 1D</span>
+              </div>
+              <div class="rank-list" id="rank-lose-list">
+                <div class="empty-box">Đang tải dữ liệu...</div>
+              </div>
+            </article>
+          </div>
+
+          <div class="breadth-card" id="breadth-card" aria-label="Phân bổ tăng giảm toàn thị trường">
+            <div class="breadth-meta">
+              <span class="breadth-title">Phân bổ biến động 1D</span>
+              <div class="breadth-stats mono" id="breadth-stats">Đang tính...</div>
             </div>
-            <button type="button" class="heatmap-scroll-btn" id="btn-heat-right" aria-label="Cuộn phải">›</button>
+            <div class="breadth-track" id="breadth-track">
+              <div class="breadth-seg up" id="breadth-up" style="width: 50%"></div>
+              <div class="breadth-seg flat" id="breadth-flat" style="width: 0%"></div>
+              <div class="breadth-seg down" id="breadth-down" style="width: 50%"></div>
+            </div>
           </div>
         </section>
 
@@ -148,7 +226,7 @@
               </tr>
             </thead>
             <tbody id="overview-tbody">
-              <tr><td colspan="8" class="empty-cell">Đang thu thập dữ liệu đa khung cho 16 tài sản...</td></tr>
+              <tr><td colspan="8" class="empty-cell">Đang thu thập dữ liệu đa khung cho 61 tài sản...</td></tr>
             </tbody>
           </table>
         </div>
@@ -551,8 +629,40 @@
     </form>
   </dialog>
 
+  <!-- CHANGE PASSWORD MODAL -->
+  <dialog class="modal" id="password-modal">
+    <form method="dialog" id="password-form" class="modal-form">
+      <div class="modal-head">
+        <h3>Đổi thông tin đăng nhập</h3>
+        <button type="button" class="icon-btn" id="btn-close-pwd-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="form-grid" style="grid-template-columns: 1fr;">
+        <label>
+          <span>Tên đăng nhập</span>
+          <input type="text" id="p-username" required minlength="2" maxlength="40" />
+        </label>
+        <label>
+          <span>Mật khẩu hiện tại</span>
+          <input type="password" id="p-current" required autocomplete="current-password" />
+        </label>
+        <label>
+          <span>Mật khẩu mới (tối thiểu 6 ký tự)</span>
+          <input type="password" id="p-new" required minlength="6" autocomplete="new-password" />
+        </label>
+        <label>
+          <span>Nhập lại mật khẩu mới</span>
+          <input type="password" id="p-confirm" required minlength="6" autocomplete="new-password" />
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="btn-cancel-pwd-modal">Hủy</button>
+        <button type="submit" class="btn btn-primary" id="btn-save-pwd">Lưu mật khẩu mới</button>
+      </div>
+    </form>
+  </dialog>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261217b"></script>
+  <script src="/static/app.js?v=20261217c"></script>
 </body>
 </html>

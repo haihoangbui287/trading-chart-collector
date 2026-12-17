@@ -10,10 +10,13 @@ const state = {
   wsConnected: false,
   sseConnected: false,
   categoryFilter: "all",
+  rankFilters: { hot: "all", gain: "all", lose: "all" },
   searchQuery: "",
   sortBy: "default",
   hoverCandleIdx: null,
   lastChartGeom: null,
+  authEnabled: false,
+  authUsername: null,
 };
 
 const BINANCE_STREAMS = {
@@ -81,6 +84,36 @@ function scoreToneClass(score) {
   return "tone-neutral";
 }
 
+const SPECIAL_AVATAR_STYLES = {
+  BTC: "background:#f7931a;color:#181a20",
+  ETH: "background:#627eea;color:#ffffff",
+  SOL: "background:linear-gradient(135deg,#9945ff,#14f195);color:#0b0e11",
+  BNB: "background:#f0b90b;color:#181a20",
+  XAU: "",
+  FPT: "background:#f37021;color:#ffffff",
+};
+
+const AVATAR_PALETTE = [
+  "#2b6cb0", "#2f855a", "#6b46c1", "#b7791f",
+  "#c53030", "#0987a0", "#4c51bf", "#975a16",
+  "#2c7a7b", "#9b2c2c", "#3182ce", "#38a169",
+];
+
+function assetAvatarHtml(sym, category = "") {
+  const s = String(sym || "").toUpperCase();
+  if (s === "XAU" || category === "commodity") {
+    return `<span class="asset-avatar gold-av" aria-hidden="true">Au</span>`;
+  }
+  const label = s.replace(/[^A-Z0-9]/g, "").slice(0, 3);
+  if (SPECIAL_AVATAR_STYLES[s]) {
+    return `<span class="asset-avatar" style="${SPECIAL_AVATAR_STYLES[s]}" aria-hidden="true">${escapeHtml(label)}</span>`;
+  }
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+  const bg = AVATAR_PALETTE[h % AVATAR_PALETTE.length];
+  return `<span class="asset-avatar" style="background:${bg}" aria-hidden="true">${escapeHtml(label)}</span>`;
+}
+
 function buildSparklineSvg(values, w = 72, h = 22) {
   if (!Array.isArray(values) || values.length < 2) {
     return `<svg viewBox="0 0 ${w} ${h}"></svg>`;
@@ -95,8 +128,8 @@ function buildSparklineSvg(values, w = 72, h = 22) {
     return `${x},${y}`;
   });
   const isUp = values[values.length - 1] >= values[0];
-  const stroke = isUp ? "#22c58b" : "#f05d5e";
-  const fill = isUp ? "rgba(34,197,139,0.14)" : "rgba(240,93,94,0.14)";
+  const stroke = isUp ? "#0ecb81" : "#f6465d";
+  const fill = isUp ? "rgba(14,203,129,0.14)" : "rgba(246,70,93,0.14)";
   const areaPts = `0,${h} ${pts.join(" ")} ${w},${h}`;
   return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">
     <polygon points="${areaPts}" fill="${fill}" />
@@ -255,50 +288,110 @@ function renderTopHeader() {
   }
 }
 
-function renderHeatmap() {
-  const snap = state.snapshot;
-  const grid = $("heatmap-grid");
-  if (!snap || !snap.summaries || snap.summaries.length === 0) {
-    grid.innerHTML = `<div class="empty-box" style="grid-column: 1 / -1">Đang thu thập dữ liệu đa khung cho các tài sản...</div>`;
+function _renderRankList(containerId, items, mode) {
+  const box = $(containerId);
+  if (!box) return;
+  if (!items || items.length === 0) {
+    box.innerHTML = `<div class="empty-box">Chưa có mã nào trong nhóm này.</div>`;
     return;
   }
-
-  const filtered = getFilteredSummaries(snap.summaries);
-  if (filtered.length === 0) {
-    grid.innerHTML = `<div class="empty-box" style="grid-column: 1 / -1">Không tìm thấy mã nào khớp bộ lọc hiện tại.</div>`;
-    return;
-  }
-
-  const sparks = snap.sparklines || {};
-  grid.innerHTML = filtered
-    .map((s) => {
+  box.innerHTML = items
+    .slice(0, 8)
+    .map((s, idx) => {
       const sym = s.symbol;
       const price = state.livePrices[sym] ?? s.current_price;
       const selected = state.selectedSymbol === sym ? "selected" : "";
-      const tone = scoreToneClass(s.weighted_score);
+      const prefix = s.currency === "USD" ? "$" : "";
+      let metricHtml = "";
+      if (mode === "score") {
+        const sc = Number(s.weighted_score || 0);
+        const cls = sc >= 0 ? "pos" : "neg";
+        metricHtml = `<span class="rank-metric mono ${cls}">${sc >= 0 ? "+" : ""}${sc.toFixed(1)}</span>`;
+      } else {
+        const chg = Number(s.change_1d_pct ?? 0);
+        metricHtml = `<span class="rank-metric mono ${clsSign(chg)}">${fmtPct(chg)}</span>`;
+      }
       return `
-        <button type="button" class="heat-tile ${tone} ${selected}" data-tile-symbol="${escapeHtml(sym)}">
-          <div class="tile-top">
-            <span class="tile-sym">${escapeHtml(sym)}</span>
-            <span class="tile-score mono ${clsSign(s.weighted_score)}">${s.weighted_score >= 0 ? "+" : ""}${Number(s.weighted_score).toFixed(1)}</span>
-          </div>
-          <div class="tile-mid">
-            <span class="tile-price mono" data-price-cell="${escapeHtml(sym)}">${fmtPrice(price, sym)}</span>
-            <span class="tile-chg mono ${clsSign(s.change_1d_pct)}">${fmtPct(s.change_1d_pct)}</span>
-          </div>
-          <div class="tile-spark">${buildSparklineSvg(sparks[sym], 108, 20)}</div>
+        <button type="button" class="rank-row ${selected}" data-rank-symbol="${escapeHtml(sym)}" title="${escapeHtml(s.name)}">
+          <span class="rank-num mono">${idx + 1}</span>
+          <span class="rank-asset">
+            ${assetAvatarHtml(sym, s.category)}
+            <span class="rank-sym">${escapeHtml(sym)}</span>
+          </span>
+          <span class="rank-price mono" data-price-cell="${escapeHtml(sym)}" data-prefix="${prefix}">${prefix}${fmtPrice(price, sym)}</span>
+          ${metricHtml}
         </button>
       `;
     })
     .join("");
 
-  grid.querySelectorAll("[data-tile-symbol]").forEach((el) => {
-    el.addEventListener("click", () => selectAsset(el.dataset.tileSymbol));
+  box.querySelectorAll("[data-rank-symbol]").forEach((el) => {
+    el.addEventListener("click", () => {
+      selectAsset(el.dataset.rankSymbol);
+      const drawer = $("detail-drawer");
+      if (drawer && window.innerWidth < 1200) {
+        drawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
   });
-  const activeTile = grid.querySelector(".heat-tile.selected");
-  if (activeTile) {
-    activeTile.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+}
+
+function renderRankingsAndBreadth() {
+  const snap = state.snapshot;
+  const all = (snap && snap.summaries) || [];
+  const byCat = (cat) => (cat === "all" ? all : all.filter((s) => s.category === cat));
+
+  const hotItems = byCat(state.rankFilters.hot)
+    .slice()
+    .sort((a, b) => Math.abs(Number(b.weighted_score || 0)) - Math.abs(Number(a.weighted_score || 0)));
+  const gainItems = byCat(state.rankFilters.gain)
+    .slice()
+    .sort((a, b) => Number(b.change_1d_pct ?? -999) - Number(a.change_1d_pct ?? -999));
+  const loseItems = byCat(state.rankFilters.lose)
+    .slice()
+    .sort((a, b) => Number(a.change_1d_pct ?? 999) - Number(b.change_1d_pct ?? 999));
+
+  _renderRankList("rank-hot-list", hotItems, "score");
+  _renderRankList("rank-gain-list", gainItems, "chg");
+  _renderRankList("rank-lose-list", loseItems, "chg");
+
+  // Breadth distribution bar (follows global category/search filter)
+  const scoped = getFilteredSummaries(all);
+  const total = scoped.length || 1;
+  let up = 0;
+  let down = 0;
+  let flat = 0;
+  let bullSig = 0;
+  let bearSig = 0;
+  for (const s of scoped) {
+    const c = Number(s.change_1d_pct ?? 0);
+    if (c > 0.05) up++;
+    else if (c < -0.05) down++;
+    else flat++;
+    const sc = Number(s.weighted_score ?? 0);
+    if (sc >= 3.0) bullSig++;
+    else if (sc <= -3.0) bearSig++;
   }
+  const upPct = (up / total) * 100;
+  const flatPct = (flat / total) * 100;
+  const downPct = (down / total) * 100;
+  if ($("breadth-up")) $("breadth-up").style.width = `${upPct.toFixed(1)}%`;
+  if ($("breadth-flat")) $("breadth-flat").style.width = `${flatPct.toFixed(1)}%`;
+  if ($("breadth-down")) $("breadth-down").style.width = `${downPct.toFixed(1)}%`;
+  if ($("breadth-stats")) {
+    $("breadth-stats").innerHTML = `
+      <span class="pos">Tăng: <strong>${up}</strong> (${upPct.toFixed(0)}%)</span>
+      <span class="muted">Đi ngang: <strong>${flat}</strong></span>
+      <span class="neg">Giảm: <strong>${down}</strong> (${downPct.toFixed(0)}%)</span>
+      <span class="sep">|</span>
+      <span>Hội tụ Long ≥+3: <strong class="pos">${bullSig}</strong></span>
+      <span>Short ≤-3: <strong class="neg">${bearSig}</strong></span>
+    `;
+  }
+}
+
+function renderHeatmap() {
+  renderRankingsAndBreadth();
 }
 
 function renderOverviewTable() {
@@ -327,12 +420,15 @@ function renderOverviewTable() {
       return `
         <tr class="clickable-row ${selected}" data-symbol="${escapeHtml(sym)}">
           <td>
-            <div class="sym-cell">
-              <div class="sym-top">
-                <strong>${escapeHtml(sym)}</strong>
-                ${stateBadge(mState)}
+            <div class="sym-row-wrap">
+              ${assetAvatarHtml(sym, s.category)}
+              <div class="sym-cell">
+                <div class="sym-top">
+                  <strong>${escapeHtml(sym)}</strong>
+                  ${stateBadge(mState)}
+                </div>
+                <small>${escapeHtml(s.name)}</small>
               </div>
-              <small>${escapeHtml(s.name)}</small>
             </div>
           </td>
           <td class="num mono"><strong data-price-cell="${escapeHtml(sym)}">${fmtPrice(price, sym)}</strong></td>
@@ -1071,15 +1167,15 @@ async function selectAsset(symbol) {
   document.querySelectorAll("#overview-tbody tr[data-symbol]").forEach((tr) => {
     tr.classList.toggle("selected", tr.dataset.symbol === symbol);
   });
-  document.querySelectorAll("#heatmap-grid [data-tile-symbol]").forEach((el) => {
-    const match = el.dataset.tileSymbol === symbol;
-    el.classList.toggle("selected", match);
-    if (match) {
-      el.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
-    }
+  document.querySelectorAll("[data-rank-symbol]").forEach((el) => {
+    el.classList.toggle("selected", el.dataset.rankSymbol === symbol);
   });
   try {
     const res = await fetch(`/api/asset/${encodeURIComponent(symbol)}`);
+    if (res.status === 401) {
+      window.location.replace("/login");
+      return;
+    }
     if (!res.ok) return;
     state.assetDetail = await res.json();
     renderDetailDrawer();
@@ -1261,9 +1357,9 @@ function drawCandlestickAndRsi(tfData, sym) {
   state.lastChartGeom = { padL, plotW, stepX, candles, sym, tfData };
 
   // Horizontal grid + price scale
-  ctx.strokeStyle = "#1f2836";
+  ctx.strokeStyle = "#232830";
   ctx.lineWidth = 1;
-  ctx.fillStyle = "#94a3b8";
+  ctx.fillStyle = "#848e9c";
   ctx.font = "11px JetBrains Mono, monospace";
   const gridSteps = 4;
   for (let i = 0; i <= gridSteps; i++) {
@@ -1301,11 +1397,11 @@ function drawCandlestickAndRsi(tfData, sym) {
   candles.forEach((c, idx) => {
     const cx = padL + idx * stepX + stepX / 2;
     const isUp = c.close >= c.open;
-    const color = isUp ? "#22c58b" : "#f05d5e";
+    const color = isUp ? "#0ecb81" : "#f6465d";
 
     if (maxVol > 0 && c.volume > 0) {
       const vh = Math.max(1.5, (c.volume / maxVol) * volH);
-      ctx.fillStyle = isUp ? "rgba(34, 197, 139, 0.28)" : "rgba(240, 93, 94, 0.28)";
+      ctx.fillStyle = isUp ? "rgba(14, 203, 129, 0.28)" : "rgba(246, 70, 93, 0.28)";
       ctx.fillRect(cx - bodyW / 2, volTopY + (volH - vh), bodyW, vh);
     }
 
@@ -1437,7 +1533,8 @@ function applyLivePriceTick(sym, price) {
 
   const cells = document.querySelectorAll(`[data-price-cell="${sym}"]`);
   cells.forEach((cell) => {
-    cell.textContent = fmtPrice(price, sym);
+    const pfx = cell.dataset.prefix || "";
+    cell.textContent = `${pfx}${fmtPrice(price, sym)}`;
     if (prev !== undefined && price !== prev) {
       cell.classList.remove("flash-up", "flash-down");
       void cell.offsetWidth;
@@ -1534,6 +1631,10 @@ function connectSSE() {
 async function loadSnapshot() {
   try {
     const res = await fetch("/api/snapshot");
+    if (res.status === 401) {
+      window.location.replace("/login");
+      return;
+    }
     if (!res.ok) return;
     const snap = await res.json();
     state.snapshot = snap;
@@ -1667,11 +1768,26 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
 document.querySelectorAll(".pill-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     state.categoryFilter = btn.dataset.cat;
+    state.rankFilters = { hot: btn.dataset.cat, gain: btn.dataset.cat, lose: btn.dataset.cat };
+    ["hot", "gain", "lose"].forEach((k) => {
+      const sel = $(`rank-cat-${k}`);
+      if (sel) sel.value = btn.dataset.cat;
+    });
     document.querySelectorAll(".pill-btn").forEach((b) => b.classList.toggle("active", b === btn));
     renderHeatmap();
     renderOverviewTable();
     renderShortTable();
   });
+});
+
+["hot", "gain", "lose"].forEach((k) => {
+  const sel = $(`rank-cat-${k}`);
+  if (sel) {
+    sel.addEventListener("change", (ev) => {
+      state.rankFilters[k] = ev.target.value;
+      renderRankingsAndBreadth();
+    });
+  }
 });
 
 function handleSearchInput(val) {
@@ -1722,29 +1838,6 @@ if ($("quick-jump-select")) {
   });
 }
 
-if ($("btn-heat-left")) {
-  $("btn-heat-left").addEventListener("click", () => {
-    $("heatmap-grid").scrollBy({ left: -340, behavior: "smooth" });
-  });
-}
-
-if ($("btn-heat-right")) {
-  $("btn-heat-right").addEventListener("click", () => {
-    $("heatmap-grid").scrollBy({ left: 340, behavior: "smooth" });
-  });
-}
-
-$("heatmap-grid").addEventListener(
-  "wheel",
-  (ev) => {
-    if (Math.abs(ev.deltaY) > Math.abs(ev.deltaX)) {
-      ev.preventDefault();
-      $("heatmap-grid").scrollLeft += ev.deltaY;
-    }
-  },
-  { passive: false }
-);
-
 $("sort-select").addEventListener("change", (ev) => {
   state.sortBy = ev.target.value;
   renderHeatmap();
@@ -1790,8 +1883,13 @@ $("btn-refresh").addEventListener("click", async () => {
   const btn = $("btn-refresh");
   btn.disabled = true;
   try {
-    await fetch("/api/refresh", { method: "POST" });
-    showToast("Đang làm mới đồ thị 16 tài sản & vĩ mô...");
+    const res = await fetch("/api/refresh", { method: "POST" });
+    if (res.status === 401) {
+      window.location.replace("/login");
+      return;
+    }
+    const cnt = (state.snapshot && state.snapshot.summaries && state.snapshot.summaries.length) || 61;
+    showToast(`Đang làm mới đồ thị ${cnt} tài sản & vĩ mô...`);
   } finally {
     setTimeout(() => (btn.disabled = false), 4000);
   }
@@ -1910,7 +2008,87 @@ window.addEventListener("resize", () => {
   }
 });
 
+async function checkAuthStatus() {
+  try {
+    const res = await fetch("/api/auth/status");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.authEnabled = Boolean(data.enabled);
+    state.authUsername = data.username || null;
+    if (state.authEnabled && !data.authenticated) {
+      window.location.replace("/login");
+      return;
+    }
+    const authBox = $("auth-actions");
+    if (authBox) {
+      authBox.hidden = !state.authEnabled;
+    }
+    if ($("p-username") && state.authUsername) {
+      $("p-username").value = state.authUsername;
+    }
+  } catch (_) {}
+}
+
+if ($("btn-logout")) {
+  $("btn-logout").addEventListener("click", async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      window.location.replace("/login");
+    }
+  });
+}
+
+if ($("btn-change-pwd")) {
+  $("btn-change-pwd").addEventListener("click", () => {
+    const form = $("password-form");
+    if (form) form.reset();
+    if ($("p-username") && state.authUsername) {
+      $("p-username").value = state.authUsername;
+    }
+    $("password-modal").showModal();
+  });
+}
+
+if ($("btn-close-pwd-modal")) {
+  $("btn-close-pwd-modal").addEventListener("click", () => $("password-modal").close());
+}
+
+if ($("btn-cancel-pwd-modal")) {
+  $("btn-cancel-pwd-modal").addEventListener("click", () => $("password-modal").close());
+}
+
+if ($("password-form")) {
+  $("password-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const newPwd = $("p-new").value;
+    const confirmPwd = $("p-confirm").value;
+    if (newPwd !== confirmPwd) {
+      showToast("Mật khẩu nhập lại không khớp.");
+      return;
+    }
+    const res = await fetch("/api/auth/change-password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        new_username: $("p-username").value.trim(),
+        current_password: $("p-current").value,
+        new_password: newPwd,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Không đổi được mật khẩu.");
+      return;
+    }
+    state.authUsername = data.username || state.authUsername;
+    $("password-modal").close();
+    showToast("Đã cập nhật mật khẩu đăng nhập thành công.");
+  });
+}
+
 // Boot
+checkAuthStatus();
 loadSnapshot();
 connectBinanceWS();
 connectSSE();
