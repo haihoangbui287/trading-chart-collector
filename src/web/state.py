@@ -101,8 +101,8 @@ def fetch_fast_live_prices(session: Any, config: AppConfig) -> dict[str, float]:
     """Fetch fast live spot/23x5 prices for all tracked assets (~1-2 seconds total)."""
     prices: dict[str, float] = {}
 
-    # 1. Crypto batch via Binance Vision -> OKX fallback
-    crypto_assets = [a for a in config.assets if a.category == "crypto" and a.binance_symbol]
+    # 1. Binance 24/7 assets (Crypto + XAU/XAUTUSDT) via Binance Vision -> OKX fallback
+    crypto_assets = [a for a in config.assets if a.binance_symbol]
     if crypto_assets:
         try:
             symbols_json = json.dumps([a.binance_symbol for a in crypto_assets])
@@ -135,8 +135,8 @@ def fetch_fast_live_prices(session: Any, config: AppConfig) -> dict[str, float]:
             except Exception:
                 pass
 
-    # 2. US 23/5 Stocks & Commodities (e.g., XAU/GC=F) via Yahoo Spark in chunks of 15
-    us_assets = [a for a in config.assets if a.category in {"us_stock", "commodity"} and a.yahoo_symbol]
+    # 2. US 23/5 Stocks & Yahoo-only Commodities via Yahoo Spark in chunks of 15
+    us_assets = [a for a in config.assets if a.category in {"us_stock", "commodity"} and not a.binance_symbol and a.yahoo_symbol]
     for idx in range(0, len(us_assets), 15):
         chunk = us_assets[idx : idx + 15]
         try:
@@ -312,7 +312,7 @@ class MarketStateService:
         self.bot_poller.stop()
 
     def _collect_asset_series(self, session: Any, asset: AssetConfig) -> dict[str, Any]:
-        if asset.category == "crypto":
+        if asset.category == "crypto" or asset.binance_symbol:
             return fetch_crypto_all(session, asset)
         if asset.category in {"us_stock", "macro_yahoo", "commodity"}:
             return fetch_equity_or_macro_all(session, asset)

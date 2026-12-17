@@ -343,7 +343,9 @@ class TestTelegramAndWeb(unittest.TestCase):
             self.assertIn(req, SYMBOL_STRATEGY_PROFILES)
         self.assertEqual(syms["BRK.B"].yahoo_symbol, "BRK-B")
         self.assertEqual(syms["XAU"].category, "commodity")
-        self.assertEqual(syms["XAU"].yahoo_symbol, "GC=F")
+        self.assertEqual(syms["XAU"].binance_symbol, "XAUTUSDT")
+        self.assertEqual(syms["XAU"].okx_spot, "XAUT-USDT")
+        self.assertEqual(syms["XAU"].yahoo_symbol, "XAUT-USD")
 
         # Mandatory 15p-1H SL >= 1.5x ATR 1H (e.g. ATR 1.8% -> SL >= 2.7%, capital = $50 / 0.027)
         sl_pct, sl_p, tp1, tp2, cap = compute_short_tf_levels(100.0, True, atr_1h_pct=1.8, swing_15m=98.0, short_risk_usd=50.0)

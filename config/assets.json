@@ -91,10 +91,13 @@
     },
     {
       "symbol": "XAU",
-      "name": "Gold Futures (COMEX)",
+      "name": "Tether Gold (XAUT/USDT · Binance)",
       "category": "commodity",
       "currency": "USD",
-      "yahoo_symbol": "GC=F",
+      "binance_symbol": "XAUTUSDT",
+      "okx_spot": "XAUT-USDT",
+      "okx_swap": "XAUT-USDT-SWAP",
+      "yahoo_symbol": "XAUT-USD",
       "timeframes": ["15M", "30M", "1H", "4H", "1D", "1W", "1M"],
       "price_decimals": 2,
       "matrix_row": 46

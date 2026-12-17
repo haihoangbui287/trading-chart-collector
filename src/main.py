@@ -41,7 +41,7 @@ logger = logging.getLogger("market_charts")
 
 
 def _collect_asset_series(session: Any, asset: AssetConfig) -> dict[str, Any]:
-    if asset.category == "crypto":
+    if asset.category == "crypto" or asset.binance_symbol:
         return fetch_crypto_all(session, asset)
     if asset.category in {"us_stock", "macro_yahoo", "commodity"}:
         return fetch_equity_or_macro_all(session, asset)

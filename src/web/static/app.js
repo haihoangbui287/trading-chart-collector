@@ -24,7 +24,10 @@ const BINANCE_STREAMS = {
   ETHUSDT: "ETH",
   SOLUSDT: "SOL",
   BNBUSDT: "BNB",
+  XAUTUSDT: "XAU",
 };
+
+const WS_LIVE_SYMS = new Set(Object.values(BINANCE_STREAMS));
 
 const $ = (id) => document.getElementById(id);
 
@@ -65,8 +68,8 @@ function updateBrowserTabTitle(sym = state.selectedSymbol, priceOverride = null)
     document.title = `${sym} — Trading Desk 24/7`;
     return;
   }
-  const quote = info && info.category === "crypto" ? "USDT" : (info && info.currency) || (sym === "FPT" ? "VND" : "USD");
-  document.title = `${fmtPrice(price, sym)} | ${sym}/${quote}`;
+  const quote = (info && (info.category === "crypto" || sym === "XAU")) ? "USDT" : (info && info.currency) || (sym === "FPT" ? "VND" : "USD");
+  document.title = `${fmtPrice(price, sym)} | ${sym === "XAU" ? "XAUT" : sym}/${quote}`;
 }
 
 function clsSign(val) {
@@ -1651,7 +1654,7 @@ function connectSSE() {
       const oldUpdated = state.snapshot ? state.snapshot.updated_at_local : "";
       if (data.live_prices) {
         Object.entries(data.live_prices).forEach(([sym, p]) => {
-          if (state.wsConnected && ["BTC", "ETH", "SOL", "BNB"].includes(sym)) return;
+          if (state.wsConnected && WS_LIVE_SYMS.has(sym)) return;
           applyLivePriceTick(sym, Number(p));
         });
       }
@@ -1694,7 +1697,7 @@ async function loadSnapshot() {
     const snap = await res.json();
     state.snapshot = snap;
     Object.entries(snap.live_prices || {}).forEach(([sym, p]) => {
-      if (!(state.wsConnected && ["BTC", "ETH", "SOL", "BNB"].includes(sym))) {
+      if (!(state.wsConnected && WS_LIVE_SYMS.has(sym))) {
         state.livePrices[sym] = Number(p);
       }
     });
