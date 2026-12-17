@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261217g" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261217h" />
 </head>
 <body>
   <header class="topbar">
@@ -58,7 +58,7 @@
         <nav class="tab-bar" role="tablist" aria-label="Chế độ xem thị trường">
           <button type="button" class="tab-btn active" data-tab="overview" role="tab" aria-selected="true">Xếp hạng &amp; Biểu đồ</button>
           <button type="button" class="tab-btn" data-tab="short" role="tab" aria-selected="false">Khung ngắn 15p–30p–1H</button>
-          <button type="button" class="tab-btn" data-tab="macro" role="tab" aria-selected="false">Vĩ mô &amp; Phái sinh</button>
+          <button type="button" class="tab-btn" data-tab="macro" role="tab" aria-selected="false">Tổng quan chiến lược</button>
           <button type="button" class="tab-btn" data-tab="journal" role="tab" aria-selected="false">Nhật ký &amp; Hiệu suất</button>
         </nav>
 
@@ -264,8 +264,34 @@
         </div>
       </div>
 
-      <!-- TAB 3: MACRO & DERIVATIVES -->
+      <!-- TAB 3: STRATEGY OVERVIEW (ALLOCATION + DERIVATIVES + MACRO) -->
       <div class="tab-panel" id="panel-macro">
+        <div class="sub-block">
+          <div class="journal-toolbar">
+            <h3>Kế hoạch phân bổ vốn $10,000 · Đòn bẩy 2x–3x (Theo Backtest 2017–2026)</h3>
+            <span class="badge badge-bull" id="alloc-summary-badge">Sức mua ~$23,400 (2.3x) · Trần 3x · Heat tối đa $1,200 (12%)</span>
+          </div>
+          <div class="table-wrap">
+            <table class="ledger-table">
+              <thead>
+                <tr>
+                  <th>Nhóm phân bổ</th>
+                  <th>Phương thức</th>
+                  <th>Khung</th>
+                  <th class="num">Tỷ trọng</th>
+                  <th class="num">Ký quỹ ($)</th>
+                  <th class="num">Đòn bẩy</th>
+                  <th class="num">Sức mua ($)</th>
+                  <th class="num">Risk / lệnh</th>
+                  <th class="num">Max lệnh</th>
+                  <th>Cơ sở tối ưu (Backtest)</th>
+                </tr>
+              </thead>
+              <tbody id="alloc-10k-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="sub-block">
           <h3>Phái sinh Crypto Perpetual (Funding, Open Interest, Long/Short)</h3>
           <div class="table-wrap">
@@ -360,32 +386,6 @@
                 </tr>
               </thead>
               <tbody id="timeframe-stats-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="sub-block">
-          <div class="journal-toolbar">
-            <h3>Kế hoạch phân bổ vốn $10,000 · Đòn bẩy 2x–3x (Theo Backtest Binance 2025–2026)</h3>
-            <span class="badge badge-bull" id="alloc-summary-badge">Sức mua ~$23,400 (2.3x) · Trần 3x · Heat tối đa $1,200 (12%)</span>
-          </div>
-          <div class="table-wrap">
-            <table class="ledger-table">
-              <thead>
-                <tr>
-                  <th>Nhóm phân bổ</th>
-                  <th>Phương thức</th>
-                  <th>Khung</th>
-                  <th class="num">Tỷ trọng</th>
-                  <th class="num">Ký quỹ ($)</th>
-                  <th class="num">Đòn bẩy</th>
-                  <th class="num">Sức mua ($)</th>
-                  <th class="num">Risk / lệnh</th>
-                  <th class="num">Max lệnh</th>
-                  <th>Cơ sở tối ưu (Binance API 2025–2026)</th>
-                </tr>
-              </thead>
-              <tbody id="alloc-10k-tbody"></tbody>
             </table>
           </div>
         </div>
@@ -668,6 +668,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261217g"></script>
+  <script src="/static/app.js?v=20261217h"></script>
 </body>
 </html>
