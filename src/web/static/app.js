@@ -1991,22 +1991,24 @@ if ($("btn-push-sheet")) {
   });
 }
 
-$("btn-sync-sheet").addEventListener("click", async () => {
-  const btn = $("btn-sync-sheet");
-  btn.disabled = true;
-  try {
-    const res = await fetch("/api/orders/sync-sheet", { method: "POST" });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(data.detail || "Không đồng bộ được với Google Sheet.");
-      return;
+if ($("btn-sync-sheet")) {
+  $("btn-sync-sheet").addEventListener("click", async () => {
+    const btn = $("btn-sync-sheet");
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/orders/sync-sheet", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || "Không đồng bộ được với Google Sheet.");
+        return;
+      }
+      showToast(`Đồng bộ 2 chiều xong: nạp ${data.imported || 0} lệnh, lưu ${data.pushed_orders || 0} lệnh lên Google Sheet.`);
+      await loadSnapshot();
+    } finally {
+      btn.disabled = false;
     }
-    showToast(`Đồng bộ 2 chiều xong: nạp ${data.imported || 0} lệnh, lưu ${data.pushed_orders || 0} lệnh lên Google Sheet.`);
-    await loadSnapshot();
-  } finally {
-    btn.disabled = false;
-  }
-});
+  });
+}
 
 $("btn-tg-test").addEventListener("click", async () => {
   const res = await fetch("/api/telegram/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
