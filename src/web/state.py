@@ -509,7 +509,9 @@ class MarketStateService:
             "SPOT_DCA_ALERT": "💎 <b>CẢNH BÁO MUA SPOT DCA BTC</b>",
         }
         title = icon_map.get(ev.get("event_type", ""), "🔔 <b>CẬP NHẬT LỆNH TỰ ĐỘNG</b>")
-        msg = f"{title}\nMã: <b>{ev.get('symbol')}</b> (#{ev.get('order_id')})\n{ev.get('detail')}"
+        sym_html = html.escape(str(ev.get("symbol") or ""), quote=False)
+        detail_html = html.escape(str(ev.get("detail") or ""), quote=False)
+        msg = f"{title}\nMã: <b>{sym_html}</b> (#{ev.get('order_id')})\n{detail_html}"
         try:
             self.telegram.send_message(msg, reply_markup=reply_markup)
             with self._lock:
