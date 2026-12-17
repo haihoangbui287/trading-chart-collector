@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from src.collectors.crypto import fetch_crypto_all, fetch_crypto_derivatives, fetch_market_sentiment
-from src.collectors.equities_macro import fetch_equity_or_macro_all
+from src.collectors.equities_macro import fetch_equity_or_macro_all, get_us_23x5_session_state
 from src.collectors.vn_stocks import fetch_vn_all
 from src.config import AppConfig, AssetConfig, ROOT_DIR, load_config
 from src.indicators.scoring import rate_5_tier, summarize_asset, summarize_short_timeframe
@@ -1218,11 +1218,17 @@ class MarketStateService:
                     pending_notional += cap
 
             # Attach market_state and compact 24-bar 1H sparkline closes per asset
+            us_syms = {a.symbol for a in self.config.assets if a.category == "us_stock"}
+            live_us_state = get_us_23x5_session_state()
             market_states: dict[str, str] = {}
             sparklines: dict[str, list[float]] = {}
             for sym, tf_map in self.serialized_assets.items():
                 ref = tf_map.get("15M") or tf_map.get("1H") or tf_map.get("4H") or {}
-                market_states[sym] = str(ref.get("market_state") or "")
+                raw_ms = str(ref.get("market_state") or "")
+                if sym in us_syms and raw_ms in {"", "CLOSED", "POST", "PRE", "REGULAR", "OVERNIGHT (23/5)"}:
+                    market_states[sym] = live_us_state
+                else:
+                    market_states[sym] = raw_ms
                 spark_ref = tf_map.get("1H") or tf_map.get("15M") or tf_map.get("4H") or {}
                 candles = spark_ref.get("candles") or []
                 sparklines[sym] = [round(float(c["close"]), 4) for c in candles[-24:] if c.get("close") is not None]

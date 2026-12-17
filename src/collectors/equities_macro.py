@@ -52,6 +52,24 @@ def is_us_23x5_overnight_window(now_utc: datetime) -> bool:
     return False
 
 
+def get_us_23x5_session_state(now_utc: datetime | None = None) -> str:
+    """Return real-time US equity 23/5 session state from New York wall-clock time."""
+    now_dt = now_utc or datetime.now(timezone.utc)
+    now_ny = now_dt.astimezone(NY_TZ)
+    wd = now_ny.isoweekday()  # 1=Mon .. 7=Sun
+    hhmm = now_ny.hour * 60 + now_ny.minute
+    if is_us_23x5_overnight_window(now_dt):
+        return "OVERNIGHT (23/5)"
+    if 1 <= wd <= 5:
+        if 4 * 60 <= hhmm < 9 * 60 + 30:
+            return "PRE"
+        if 9 * 60 + 30 <= hhmm < 16 * 60:
+            return "REGULAR"
+        if 16 * 60 <= hhmm < 20 * 60:
+            return "POST"
+    return "CLOSED"
+
+
 def _detect_yahoo_market_state(
     meta: dict[str, Any],
     now_sec: float,

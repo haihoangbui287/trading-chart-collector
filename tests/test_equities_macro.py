@@ -6,6 +6,7 @@ import pandas as pd
 from src.collectors.base import normalize_ohlcv_rows
 from src.collectors.equities_macro import (
     _detect_yahoo_market_state,
+    get_us_23x5_session_state,
     is_us_23x5_overnight_window,
     merge_nasdaq_daily_bar,
     merge_yahoo_and_nasdaq_intraday,
@@ -17,14 +18,18 @@ class TestUS23x5Equities(unittest.TestCase):
     def test_us_23x5_overnight_window_boundaries(self) -> None:
         # Sun 21:00 EST (Mon 02:00 UTC / Mon 09:00 GMT+7) -> Overnight ON
         self.assertTrue(is_us_23x5_overnight_window(datetime(2026, 12, 7, 2, 0, tzinfo=timezone.utc)))
+        self.assertEqual(get_us_23x5_session_state(datetime(2026, 12, 7, 2, 0, tzinfo=timezone.utc)), "OVERNIGHT (23/5)")
         # Mon 03:20 EST (Mon 08:20 UTC / Mon 15:20 GMT+7) -> Overnight ON
         self.assertTrue(is_us_23x5_overnight_window(datetime(2026, 12, 7, 8, 20, tzinfo=timezone.utc)))
         # Mon 04:00 EST (Mon 09:00 UTC / Mon 16:00 GMT+7) -> Pre-market, not Overnight
         self.assertFalse(is_us_23x5_overnight_window(datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc)))
+        self.assertEqual(get_us_23x5_session_state(datetime(2026, 12, 7, 9, 0, tzinfo=timezone.utc)), "PRE")
         # Mon 20:30 EST (Tue 01:30 UTC / Tue 08:30 GMT+7) -> Daily 1h maintenance break
         self.assertFalse(is_us_23x5_overnight_window(datetime(2026, 12, 8, 1, 30, tzinfo=timezone.utc)))
+        self.assertEqual(get_us_23x5_session_state(datetime(2026, 12, 8, 1, 30, tzinfo=timezone.utc)), "CLOSED")
         # Sat 10:00 EST -> Weekend closed
         self.assertFalse(is_us_23x5_overnight_window(datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc)))
+        self.assertEqual(get_us_23x5_session_state(datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc)), "CLOSED")
 
     def test_detect_market_state_overnight_for_us_stocks(self) -> None:
         now_overnight = datetime(2026, 12, 7, 8, 20, tzinfo=timezone.utc).timestamp()
