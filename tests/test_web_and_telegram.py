@@ -1177,23 +1177,27 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertIn("NVDA", SYMBOL_STRATEGY_PROFILES)
         self.assertIn("FPT", SYMBOL_STRATEGY_PROFILES)
 
-        # Gold (XAU / commodity) supports TREND_EMA_1D with 100L/50S asymmetric scaling
+        # Gold (XAU / commodity) supports TREND_EMA_1D + PULLBACK with 100L/50S asymmetric scaling (DONCHIAN blocked by backtest)
         xau_prof = get_symbol_strategy_profile("XAU", "commodity")
         self.assertIn("TREND_EMA_1D", xau_prof["preferred"])
+        self.assertIn("PULLBACK", xau_prof["preferred"])
+        self.assertIn("DONCHIAN_1D", xau_prof["blocked"])
         self.assertFalse(xau_prof.get("block_short"))
         self.assertEqual(xau_prof.get("asymmetric_short_scale"), 0.5)
         self.assertEqual(get_symbol_strategy_profile("UNKNOWN_COMMODITY", "commodity")["preferred"], xau_prof["preferred"])
 
-        # New 20 US stocks: high-risk AI/beta stocks unlock 50% Short, defensive/energy/healthcare stay No-Short
-        for hi_sym in ("VRT", "KLAC", "LRCX", "ORCL", "APP", "ARM"):
+        # Backtest-calibrated US stocks: proven Short-alpha tickers unlock 50% Short, bull compounders stay No-Short
+        for hi_sym in ("VRT", "ORCL", "APP", "ARM", "CAT", "ISRG", "ETN", "SNDK", "NVDA"):
             hp = get_symbol_strategy_profile(hi_sym, "us_stock")
             self.assertFalse(hp.get("block_short"), f"{hi_sym} should unlock Short")
             self.assertEqual(hp.get("asymmetric_short_scale"), 0.5)
-            self.assertIn("TREND_EMA_1D", hp["blocked"])
-        for def_sym in ("CVX", "COP", "MPC", "MRK", "ABBV", "ISRG", "JNJ", "ETN", "NFLX", "NOW", "RTX", "CAT", "MA", "NEM"):
+            self.assertTrue(
+                "TREND_EMA_1D" in hp.get("blocked", ()) or "TREND_EMA_1D" in hp.get("block_short_strategies", ()),
+                f"{hi_sym} must block TREND_EMA_1D Short",
+            )
+        for def_sym in ("CVX", "COP", "MPC", "MRK", "ABBV", "JNJ", "NFLX", "NOW", "RTX", "MA", "NEM", "KLAC", "LRCX", "MU", "AMD"):
             dp = get_symbol_strategy_profile(def_sym, "us_stock")
             self.assertTrue(dp.get("block_short"), f"{def_sym} should stay No-Short")
-            self.assertIn("TREND_EMA_1D", dp["blocked"])
 
         def _mk_asset(sym: str, cat: str, price: float, w_score: float, score_1d: float = 4.0) -> AssetSummary:
             return AssetSummary(
@@ -1246,14 +1250,15 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertIn("TREND_EMA_1D", eth_sigs)
         self.assertEqual(eth_sigs["TREND_EMA_1D"]["confidence"], 89)  # 85 base + 4 preferred boost
 
-        sol = _mk_asset("SOL", "crypto", 104.5, 5.0, 5.0)
+        sol = _mk_asset("SOL", "crypto", 107.0, 5.0, 5.0)
         sol_map = {
-            "1D": {"adx14": 30.0, "ma_alignment": "Bullish Stack", "rsi14": 55.0},
+            "1D": {"ema20": 103.0, "ema50": 98.0, "adx14": 30.0, "pct_vs_ema20": 3.8, "atr_pct": 3.0, "ma_alignment": "Bullish Stack", "rsi14": 55.0, "candles": don_candles},
             "4H": {"adx14": 27.0, "ema20": 104.2, "ema50": 102.0, "s1": 104.3, "vol_ratio": 0.7, "atr_pct": 2.0},
         }
-        sol_sigs = {s["strategy"]: s for s in scan_five_strategies([sol], [], {"SOL": sol_map}, {"SOL": 104.5})}
-        self.assertIn("PULLBACK", sol_sigs)
-        self.assertEqual(sol_sigs["PULLBACK"]["tactic_preferred"][0], "PULLBACK")
+        sol_sigs = {s["strategy"]: s for s in scan_five_strategies([sol], [], {"SOL": sol_map}, {"SOL": 107.0})}
+        self.assertIn("DONCHIAN_1D", sol_sigs)
+        self.assertNotIn("PULLBACK", sol_sigs)
+        self.assertEqual(sol_sigs["DONCHIAN_1D"]["tactic_preferred"][0], "DONCHIAN_1D")
         sol_short_ok, sol_short_msg = evaluate_symbol_tactic_gate(
             {"symbol": "SOL", "strategy": "TREND_EMA_1D", "direction": "Short", "timeframe": "1D", "entry": 90.0},
             {"1D": {"rsi14": 33.0}},
@@ -1285,8 +1290,8 @@ class TestTelegramAndWeb(unittest.TestCase):
             )
             self.assertTrue(ok_pb_long)
 
-        # 4. High-Risk AI US Stocks (ANT, NVDA, AMD, GEV): Short UNLOCKED when RSI 1D > 35/36, blocked if oversold or TREND_EMA_1D
-        for sym, ok_rsi, low_rsi in (("ANT", 68.0, 35.0), ("NVDA", 46.0, 30.0), ("AMD", 45.0, 34.0)):
+        # 4. High-Risk AI US Stocks (ANT, NVDA, ORCL): Short UNLOCKED when RSI 1D > 35/36, blocked if oversold or TREND_EMA_1D Short
+        for sym, ok_rsi, low_rsi in (("ANT", 68.0, 35.0), ("NVDA", 46.0, 30.0), ("ORCL", 45.0, 34.0)):
             ok_hr_short, _ = evaluate_symbol_tactic_gate(
                 {"symbol": sym, "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 100.0},
                 {"1D": {"ema50": 110.0, "rsi14": ok_rsi}},
