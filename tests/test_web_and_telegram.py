@@ -387,15 +387,24 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertEqual(len(proposals), 1)
         self.assertEqual(proposals[0]["new_entry"], 125.0)
 
-        # Risk Downscale ($100 -> $50) + Circuit Breaker (2 consecutive SL today)
+        # Risk Downscale ($100 -> $50) + Circuit Breaker (5 consecutive SL today)
         with tempfile.TemporaryDirectory() as tmp:
             st = OrdersStore(db_path=Path(tmp) / "orders.db")
             for idx in range(3):
                 oid = st.create_order({"symbol": "ETH", "timeframe": "4H", "direction": "Long", "status": "Đang mở", "entry": 2000.0, "sl": 1900.0, "capital_usd": 2000.0})["id"]
                 st.update_order(oid, {"status": "Cắt lỗ", "exit_price": 1900.0, "pnl_usd": -100.0})
+            gov_3 = assess_portfolio_context(st.summarize_performance(), st.list_orders(), [])
+            self.assertTrue(gov_3.downscaled_to_50)
+            self.assertEqual(gov_3.effective_4h_risk_usd, 50.0)
+            self.assertEqual(gov_3.consecutive_losses_today, 3)
+            self.assertEqual(gov_3.circuit_breaker_limit, 5)
+            self.assertFalse(gov_3.circuit_breaker_active)
+
+            for idx in range(2):
+                oid = st.create_order({"symbol": "ETH", "timeframe": "4H", "direction": "Long", "status": "Đang mở", "entry": 2000.0, "sl": 1900.0, "capital_usd": 2000.0})["id"]
+                st.update_order(oid, {"status": "Cắt lỗ", "exit_price": 1900.0, "pnl_usd": -100.0})
             gov = assess_portfolio_context(st.summarize_performance(), st.list_orders(), [])
-            self.assertTrue(gov.downscaled_to_50)
-            self.assertEqual(gov.effective_4h_risk_usd, 50.0)
+            self.assertEqual(gov.consecutive_losses_today, 5)
             self.assertTrue(gov.circuit_breaker_active)
 
             # Resetting circuit breaker clears streak while keeping safe $50 downscale

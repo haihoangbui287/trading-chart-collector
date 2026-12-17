@@ -449,8 +449,20 @@ class PortfolioGovernance:
     downscale_reason: str
     consecutive_losses_today: int
     circuit_breaker_active: bool
+    circuit_breaker_limit: int = 5
     active_correlated_directions: set[str] = field(default_factory=set)
     latest_reflection: str = ""
+
+
+DEFAULT_CIRCUIT_BREAKER_SL_LIMIT = 5
+
+
+def get_circuit_breaker_sl_limit() -> int:
+    """Configurable consecutive daily SL limit before pausing auto-entries (default 5)."""
+    try:
+        return max(1, int(os.getenv("CIRCUIT_BREAKER_SL_LIMIT", str(DEFAULT_CIRCUIT_BREAKER_SL_LIMIT))))
+    except ValueError:
+        return DEFAULT_CIRCUIT_BREAKER_SL_LIMIT
 
 
 @dataclass
@@ -599,6 +611,7 @@ def assess_portfolio_context(
             latest_reflection = f"#{o['id']} {o['symbol']}: {note}"[:140]
             break
 
+    cb_limit = get_circuit_breaker_sl_limit()
     return PortfolioGovernance(
         open_heat_usd=round(open_heat, 2),
         max_heat_usd=get_max_portfolio_heat_usd(),
@@ -608,7 +621,8 @@ def assess_portfolio_context(
         downscaled_to_50=downscaled,
         downscale_reason=" | ".join(reasons) if reasons else "Chuẩn $100/lệnh",
         consecutive_losses_today=consec_losses_today,
-        circuit_breaker_active=(consec_losses_today >= 2),
+        circuit_breaker_active=(consec_losses_today >= cb_limit),
+        circuit_breaker_limit=cb_limit,
         active_correlated_directions=corr_dirs,
         latest_reflection=latest_reflection,
     )

@@ -729,10 +729,12 @@ function renderOrdersAndHeat() {
         }).join(" ")}</div></div>`
       : "";
 
+    const cbLim = gov.circuit_breaker_limit || 5;
+    const cbCur = gov.consecutive_losses_today || 0;
     brainEl.innerHTML = `
       <div class="brain-badges">
         <span class="badge ${riskCls}">Risk 4H: $${fmtNum(gov.effective_4h_risk_usd || 100, 0)}</span>
-        <span class="badge ${cbCls}">${gov.circuit_breaker_active ? "Ngắt mạch 24h (" + gov.consecutive_losses_today + " SL)" : "Circuit: An toàn"}</span>
+        <span class="badge ${cbCls}">${gov.circuit_breaker_active ? "Ngắt mạch 24h (" + cbCur + "/" + cbLim + " SL)" : "Circuit: An toàn (" + cbCur + "/" + cbLim + " SL)"}</span>
       </div>
       ${pcHtml}${scaleHtml}${fiveHtml}${softHtml}${dcaHtml}${usDcaHtml}${guardHtml}
     `;

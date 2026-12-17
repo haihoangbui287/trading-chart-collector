@@ -256,10 +256,12 @@ def format_bot_insight_html(bot_insight: dict[str, Any], updated_at_local: str) 
     soft_sl = bot_insight.get("soft_sl_warnings") or []
     guards = bot_insight.get("active_guards") or []
 
+    cb_limit = int(gov.get("circuit_breaker_limit") or 5)
+    cb_cur = int(gov.get("consecutive_losses_today") or 0)
     cb_txt = (
-        f"🛑 ĐANG NGẮT MẠCH 24H ({gov.get('consecutive_losses_today', 0)} SL liên tiếp)"
+        f"🛑 ĐANG NGẮT MẠCH 24H ({cb_cur}/{cb_limit} SL liên tiếp)"
         if gov.get("circuit_breaker_active")
-        else "✅ An toàn"
+        else f"✅ An toàn ({cb_cur}/{cb_limit} SL)"
     )
     lines = [
         f"🧠 <b>CHIẾN LƯỢC BOT ĐA KHUNG &amp; 15P-1H ({_esc(updated_at_local)} GMT+7)</b>",
