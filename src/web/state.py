@@ -43,7 +43,10 @@ from src.telegram.bot import (
 )
 from src.utils.http import build_session
 from src.web.bot_strategy import (
+    AI_SHORT_BASKET_SYMBOLS,
     CORRELATED_CRYPTO_BASKET,
+    MAX_AI_SHORT_RISK_USD,
+    MAX_CONCURRENT_AI_SHORTS,
     PORTFOLIO_ALLOCATION_10K,
     assess_portfolio_context,
     build_bot_insight,
@@ -924,6 +927,13 @@ class MarketStateService:
         }
         open_risk = gov.open_heat_usd
         corr_dirs = set(gov.active_correlated_directions)
+        active_ai_shorts = 0
+        active_ai_short_risk = 0.0
+        for o in active:
+            if o.symbol in AI_SHORT_BASKET_SYMBOLS and str(o.direction or "").upper().startswith("SHORT"):
+                active_ai_shorts += 1
+                if o.capital_usd and o.entry > 0:
+                    active_ai_short_risk += float(o.capital_usd) * abs(float(o.entry) - float(o.sl)) / float(o.entry)
         created_events: list[dict[str, Any]] = []
 
         # 0. High-Probability 7-Method Auto-Bot calibrated for $10,000 portfolio
@@ -985,6 +995,13 @@ class MarketStateService:
                 )
                 if open_risk + eff_risk > gov.max_heat_usd:
                     continue
+                if (not is_long) and sym in AI_SHORT_BASKET_SYMBOLS:
+                    if active_ai_shorts >= MAX_CONCURRENT_AI_SHORTS or (active_ai_short_risk + eff_risk) > MAX_AI_SHORT_RISK_USD:
+                        logger.info(
+                            "Skipping AI Short %s by Dot-com basket cap (count=%d/%d, risk=%.1f/%.1f)",
+                            sym, active_ai_shorts, MAX_CONCURRENT_AI_SHORTS, active_ai_short_risk, MAX_AI_SHORT_RISK_USD,
+                        )
+                        continue
                 live_p = float(prices_copy.get(sym) or 0.0)
                 if live_p > 0 and abs(float(sig["entry"]) - live_p) / live_p > 0.015:
                     logger.info("Skipping %s [%s] entry %.4f due to >1.5%% deviation from live %.4f", sym, st_code, float(sig["entry"]), live_p)
@@ -1035,6 +1052,9 @@ class MarketStateService:
                 strat_counts[st_code] = strat_counts.get(st_code, 0) + 1
                 if sym in CORRELATED_CRYPTO_BASKET:
                     corr_dirs.add(dir_key)
+                if (not is_long) and sym in AI_SHORT_BASKET_SYMBOLS:
+                    active_ai_shorts += 1
+                    active_ai_short_risk += eff_risk
                 open_risk += eff_risk
 
         # Note: Legacy standalone MULTI_TF_4H & SHORT_15M_1H bots are retired;

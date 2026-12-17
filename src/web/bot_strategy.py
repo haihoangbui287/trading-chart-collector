@@ -18,6 +18,8 @@ from src.models import (
 )
 
 CORRELATED_CRYPTO_BASKET = {"BTC", "ETH", "BNB"}
+MAX_CONCURRENT_AI_SHORTS = 3
+MAX_AI_SHORT_RISK_USD = 200.0
 
 BTC_DCA_ZONES: tuple[tuple[float, str, int], ...] = (
     (30500.0, "Đáy chu kỳ sâu (-75% Bear)", 30),
@@ -96,9 +98,17 @@ def _us_profile(
 
 
 HIGH_RISK_AI_SHORT_SYMBOLS: frozenset[str] = frozenset({
-    "ANT", "SNDK", "MRVL", "VRT", "AMAT", "ORCL", "ARM", "COIN",
-    "NVDA", "VST", "TSM", "APP", "CAT", "ISRG", "ETN",
+    "ANT", "SNDK", "MRVL", "VRT", "CAT", "AMAT", "ORCL", "ARM",
+    "COIN", "ISRG", "NVDA", "ETN", "VST", "TSM", "APP",
 })
+
+# Conditional Dot-com Crash Defensive Short (strictly No-Short in uptrends;
+# unlocks ultra-cautious 35% tactical Short ONLY when confirmed Bearish Stack 1D + RSI 1D > 38 + near EMA20)
+AI_DOTCOM_CONDITIONAL_SHORT_SYMBOLS: frozenset[str] = frozenset({
+    "AMD", "MU", "PLTR", "GEV", "CEG", "ASML", "LRCX", "KLAC", "ANET", "CRWD",
+})
+
+AI_SHORT_BASKET_SYMBOLS: frozenset[str] = HIGH_RISK_AI_SHORT_SYMBOLS | AI_DOTCOM_CONDITIONAL_SHORT_SYMBOLS
 
 
 def _us_high_risk_short_profile(
@@ -107,7 +117,10 @@ def _us_high_risk_short_profile(
     blocked: tuple[str, ...] = ("TREND_EMA_1D", "SFP", "MEAN_REV"),
     block_short_strategies: tuple[str, ...] = ("TREND_EMA_1D",),
     require_htf_ema50_align: bool = False,
+    require_below_ema50_for_short: bool = False,
     rsi_oversold_block_short: float = 35.0,
+    asymmetric_short_scale: float = 0.5,
+    pct_ema20_overextended_block_short: float = -6.0,
 ) -> dict[str, Any]:
     return {
         **DEFAULT_US_STOCK_PROFILE,
@@ -116,9 +129,11 @@ def _us_high_risk_short_profile(
         "block_short_strategies": block_short_strategies,
         "block_short": False,
         "high_risk_short_unlocked": True,
-        "asymmetric_short_scale": 0.5,
+        "asymmetric_short_scale": asymmetric_short_scale,
         "require_htf_ema50_align": require_htf_ema50_align,
+        "require_below_ema50_for_short": require_below_ema50_for_short,
         "rsi_oversold_block_short": rsi_oversold_block_short,
+        "pct_ema20_overextended_block_short": pct_ema20_overextended_block_short,
         "note": note,
     }
 
@@ -220,10 +235,12 @@ SYMBOL_STRATEGY_PROFILES: dict[str, dict[str, Any]] = {
     "XOM": _us_profile("XOM (Backtest 17-26): Cấm Short -> MEAN_REV Long (PF 4.58) + TREND_EMA_1D Long (+97%)", preferred=("MEAN_REV", "TREND_EMA_1D", "PULLBACK"), blocked=("SFP",)),
     # US Stocks — Data-Proven High-Beta / Drawdown Short-Unlocked (15 tickers, 50% Short size, RSI 1D > 35, no TREND_EMA_1D Short)
     "ANT": _us_high_risk_short_profile(
-        "ANT (Anthropic IPO · 19 phiên): Mở khóa Short 50% (Pullback/VCP 4H/SFP/MeanRev) khi RSI 1D>36; cấm EMA 1D",
+        "ANT (Anthropic IPO · Dot-com Guard): Short thận trọng 40% (chặn Short giữa Bullish Stack 1D trừ SFP đỉnh giả, RSI 1D>38, cấm đuổi <-6% EMA20)",
         preferred=("PULLBACK", "VCP", "SFP", "MEAN_REV"),
         blocked=("TREND_EMA_1D",),
-        rsi_oversold_block_short=36.0,
+        rsi_oversold_block_short=38.0,
+        asymmetric_short_scale=0.4,
+        pct_ema20_overextended_block_short=-6.0,
     ),
     "SNDK": _us_high_risk_short_profile(
         "SNDK (Backtest 25-26 · Sh +212%, DD -69%): Mở khóa Short 50% + chủ lực DONCHIAN_1D (+1666%) & TREND_EMA_1D Long",
@@ -299,10 +316,11 @@ SYMBOL_STRATEGY_PROFILES: dict[str, dict[str, Any]] = {
         block_short_strategies=("TREND_EMA_1D",),
     ),
     "APP": _us_high_risk_short_profile(
-        "APP (Backtest 21-26 · Sh +10%, DD -39%): Mở khóa Short 50% + chủ lực TREND_EMA_1D Long (+1623%, Calmar 1.38, PF 3.82) & DONCHIAN_1D",
+        "APP (Backtest 21-26 · Sh +10%, DD -39%): Chỉ mở Short 50% khi gãy dưới EMA50 1D & RSI>35; chủ lực TREND_EMA_1D Long (+1623%) & DONCHIAN_1D",
         preferred=("TREND_EMA_1D", "DONCHIAN_1D", "PULLBACK"),
         blocked=("SFP", "MEAN_REV"),
         block_short_strategies=("TREND_EMA_1D",),
+        require_below_ema50_for_short=True,
     ),
     # VN Stock (HOSE · 2,586 bars 2017-2026)
     "FPT": {
@@ -321,7 +339,11 @@ def get_symbol_strategy_profile(symbol: str, category: str = "us_stock") -> dict
     """Return per-symbol backtest-calibrated strategy profile."""
     sym = str(symbol or "").strip().upper()
     if sym in SYMBOL_STRATEGY_PROFILES:
-        return dict(SYMBOL_STRATEGY_PROFILES[sym])
+        prof = dict(SYMBOL_STRATEGY_PROFILES[sym])
+        if sym in AI_DOTCOM_CONDITIONAL_SHORT_SYMBOLS:
+            prof["conditional_dotcom_short"] = True
+            prof["conditional_dotcom_short_scale"] = 0.35
+        return prof
     cat = str(category or "").strip().lower()
     if cat == "vn_stock":
         return dict(SYMBOL_STRATEGY_PROFILES["FPT"])
@@ -357,7 +379,22 @@ def evaluate_symbol_tactic_gate(
     is_short = str(sig.get("direction") or "").upper().startswith("SHORT")
 
     if is_short and profile.get("block_short"):
-        return False, f"{symbol}: Cấm Short cổ phiếu Mỹ (test 2017-26 thua nặng B&H -> chỉ DCA 15%-30% / Long Pullback)"
+        # Conditional Dot-com Defensive Short: unlocks ONLY under strict confirmed Bearish Stack 1D + non-oversold + near EMA20
+        dotcom_allowed = False
+        if profile.get("conditional_dotcom_short") and s1d and st in {"PULLBACK", "VCP", "SFP"}:
+            e20_1d = _get_tf_field(s1d, "ema20")
+            e50_1d = _get_tf_field(s1d, "ema50")
+            rsi_1d = _get_tf_field(s1d, "rsi14")
+            pe20_1d = _get_tf_field(s1d, "pct_vs_ema20")
+            if (
+                e20_1d is not None and e50_1d is not None and live_p > 0
+                and live_p < float(e50_1d) and float(e20_1d) < float(e50_1d)
+                and rsi_1d is not None and float(rsi_1d) > 38.0
+                and (pe20_1d is None or float(pe20_1d) >= -6.0)
+            ):
+                dotcom_allowed = True
+        if not dotcom_allowed:
+            return False, f"{symbol}: Cấm Short cổ phiếu Mỹ (chỉ mở Short phòng thủ 35% nếu gãy Bearish Stack 1D + RSI>38 + gần EMA20)"
 
     if is_short and st in set(profile.get("block_short_strategies") or ()):
         return False, f"{symbol}: Chặn Short bằng {st} theo backtest 2017-26 ({profile.get('note', '')})"
@@ -389,7 +426,24 @@ def evaluate_symbol_tactic_gate(
         if (not is_short) and st in {"TREND_EMA_1D", "DONCHIAN_1D", "VCP"} and pct_e20 is not None and float(pct_e20) >= ext_thresh:
             return False, f"{symbol}: Giá đã giãn xa EMA20 1D ({float(pct_e20):+.1f}%) -> cấm Long đuổi"
 
+        short_ext_thresh = profile.get("pct_ema20_overextended_block_short")
+        if (
+            is_short
+            and short_ext_thresh is not None
+            and st in {"PULLBACK", "VCP", "DONCHIAN_1D", "TREND_EMA_1D"}
+            and pct_e20 is not None
+            and float(pct_e20) <= float(short_ext_thresh)
+        ):
+            return False, f"{symbol}: Giá đã rơi giãn xa EMA20 1D ({float(pct_e20):+.1f}%) -> cấm Short đuổi đáy tránh Bear Rally"
+
         ema50_1d = _get_tf_field(s1d, "ema50")
+        if is_short and profile.get("require_below_ema50_for_short") and ema50_1d is not None and float(ema50_1d) > 0 and live_p > float(ema50_1d):
+            return False, f"{symbol}: Đang trên EMA50 1D ({float(ema50_1d):.2f}) -> cấm Short sớm trước khi gãy cấu trúc"
+
+        ma_align_1d = str(_get_tf_field(s1d, "ma_alignment") or "")
+        if is_short and symbol == "ANT" and ma_align_1d == "Bullish Stack" and st not in {"SFP", "MEAN_REV"}:
+            return False, f"{symbol}: Cổ phiếu IPO đang Bullish Stack 1D -> chỉ cho Short SFP đỉnh giả hoặc chờ gãy cấu trúc"
+
         if profile.get("require_htf_ema50_align") and ema50_1d is not None and float(ema50_1d) > 0 and live_p > 0:
             e50 = float(ema50_1d)
             if is_short and live_p > e50:
@@ -2339,16 +2393,18 @@ def scan_five_strategies(
                 sig["tactic_note"] = str(profile.get("note") or "")
                 sig["tactic_preferred"] = preferred
                 sig.setdefault("risk_usd", _risk_for(st_code))
-                if (
-                    sig.get("direction") == "Short"
-                    and profile.get("high_risk_short_unlocked")
-                    and asym_short_scale < 0.99
-                    and "asym_scale" not in sig
-                ):
-                    sig["asym_scale"] = asym_short_scale
-                    sig["risk_usd"] = round(float(sig.get("risk_usd") or _risk_for(st_code)) * asym_short_scale, 2)
-                    sig["capital_usd"] = round(float(sig.get("capital_usd") or 0.0) * asym_short_scale, 2)
-                    sig["reason"] = f"{sig.get('reason', '')} · [Short 50% · Nhóm AI Nguy cơ cao]"
+                if sig.get("direction") == "Short" and "asym_scale" not in sig:
+                    eff_short_scale = 1.0
+                    if profile.get("block_short") and profile.get("conditional_dotcom_short"):
+                        eff_short_scale = float(profile.get("conditional_dotcom_short_scale") or 0.35)
+                    elif profile.get("high_risk_short_unlocked") and asym_short_scale < 0.99:
+                        eff_short_scale = asym_short_scale
+                    if eff_short_scale < 0.99:
+                        sig["asym_scale"] = eff_short_scale
+                        sig["risk_usd"] = round(float(sig.get("risk_usd") or _risk_for(st_code)) * eff_short_scale, 2)
+                        sig["capital_usd"] = round(float(sig.get("capital_usd") or 0.0) * eff_short_scale, 2)
+                        pct_lbl = int(round(eff_short_scale * 100))
+                        sig["reason"] = f"{sig.get('reason', '')} · [Dot-com Guard · Short thận trọng {pct_lbl}%]"
                 if use_allocation:
                     scale_cap = max(0.5, min(1.0, float(risk_usd) / 100.0)) if risk_usd > 0 else 0.5
                     cap_limit = STRATEGY_MAX_NOTIONAL_10K.get(st_code)

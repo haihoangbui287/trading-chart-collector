@@ -1575,7 +1575,7 @@ class TestTelegramAndWeb(unittest.TestCase):
         msft_sigs = scan_five_strategies([msft_bear, avgo_dca], [], {"MSFT": msft_map, "AVGO": avgo_map}, {"MSFT": 94.0, "AVGO": 156.0})
         self.assertEqual(msft_sigs, [])
 
-        # High-Risk AI stock ANT unlocks Short at 50% size when RSI 1D > 36 (no TREND_EMA_1D)
+        # High-Risk AI stock ANT unlocks ultra-cautious Short at 40% size when RSI 1D > 38 (no TREND_EMA_1D)
         ant_bear = _mk("ANT", "us_stock", 130.0, -5.0, -4.0)
         ant_map = {
             "1D": {"ema20": 136.0, "ema50": 142.0, "adx14": 28.0, "pct_vs_ema20": -4.4, "atr_pct": 4.0, "rsi14": 52.0, "ma_alignment": "Bearish Stack", "trama_state": "Dưới TRAMA (Giảm)"},
@@ -1585,9 +1585,9 @@ class TestTelegramAndWeb(unittest.TestCase):
         self.assertNotIn("TREND_EMA_1D", ant_sigs)
         self.assertIn("PULLBACK", ant_sigs)
         self.assertEqual(ant_sigs["PULLBACK"]["direction"], "Short")
-        self.assertEqual(ant_sigs["PULLBACK"]["asym_scale"], 0.5)
-        self.assertLessEqual(ant_sigs["PULLBACK"]["risk_usd"], 65.0)
-        self.assertIn("Short 50%", ant_sigs["PULLBACK"]["reason"])
+        self.assertEqual(ant_sigs["PULLBACK"]["asym_scale"], 0.4)
+        self.assertLessEqual(ant_sigs["PULLBACK"]["risk_usd"], 55.0)
+        self.assertIn("Short thận trọng 40%", ant_sigs["PULLBACK"]["reason"])
 
         # 3. US Stock DCA scanner detects -15%..-30% discount from 52W/cycle peak & skips Short MSFT in primary_call
         dca_scan = evaluate_us_stock_dca_zones(
@@ -1722,6 +1722,54 @@ class TestTelegramAndWeb(unittest.TestCase):
             # Logout locks the session again
             self.assertEqual(client.post("/api/auth/logout").status_code, 200)
             self.assertEqual(client.get("/api/snapshot").status_code, 401)
+
+    def test_dotcom_ai_cautious_short_guards(self) -> None:
+        # 1. Anti-chase Short: NVDA stretched -12.8% below EMA20 1D is blocked even if RSI > 35
+        ok_nvda, msg_nvda = evaluate_symbol_tactic_gate(
+            {"symbol": "NVDA", "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 123.0},
+            {"1D": {"ema20": 141.0, "ema50": 167.0, "rsi14": 40.0, "pct_vs_ema20": -12.8}},
+            category="us_stock",
+        )
+        self.assertFalse(ok_nvda)
+        self.assertIn("giãn xa EMA20 1D", msg_nvda)
+
+        # 2. ANT post-IPO Bullish Stack blocks Pullback Short, allows SFP false-breakout rejection
+        ok_ant_pb, msg_ant = evaluate_symbol_tactic_gate(
+            {"symbol": "ANT", "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 133.0},
+            {"1D": {"ema20": 113.5, "ema50": 105.3, "rsi14": 45.0, "pct_vs_ema20": 15.7, "ma_alignment": "Bullish Stack"}},
+            category="us_stock",
+        )
+        self.assertFalse(ok_ant_pb)
+        self.assertIn("Bullish Stack 1D", msg_ant)
+        ok_ant_sfp, _ = evaluate_symbol_tactic_gate(
+            {"symbol": "ANT", "strategy": "SFP", "direction": "Short", "timeframe": "4H", "entry": 134.0},
+            {"1D": {"ema20": 113.5, "ema50": 105.3, "rsi14": 45.0, "pct_vs_ema20": 15.7, "ma_alignment": "Bullish Stack"}},
+            category="us_stock",
+        )
+        self.assertTrue(ok_ant_sfp)
+
+        # 3. APP above EMA50 1D blocked from early Short
+        ok_app, msg_app = evaluate_symbol_tactic_gate(
+            {"symbol": "APP", "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 448.0},
+            {"1D": {"ema20": 410.0, "ema50": 373.5, "rsi14": 64.6, "pct_vs_ema20": 9.3}},
+            category="us_stock",
+        )
+        self.assertFalse(ok_app)
+        self.assertIn("EMA50 1D", msg_app)
+
+        # 4. Conditional Dot-com Defensive Short (ASML): blocked in uptrend, unlocked ONLY in confirmed Bearish Stack + RSI>38 + near EMA20
+        ok_asml_bull, _ = evaluate_symbol_tactic_gate(
+            {"symbol": "ASML", "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 1500.0},
+            {"1D": {"ema20": 1460.0, "ema50": 1400.0, "rsi14": 58.0, "pct_vs_ema20": 2.7}},
+            category="us_stock",
+        )
+        self.assertFalse(ok_asml_bull)
+        ok_asml_bear, _ = evaluate_symbol_tactic_gate(
+            {"symbol": "ASML", "strategy": "PULLBACK", "direction": "Short", "timeframe": "4H", "entry": 1329.0},
+            {"1D": {"ema20": 1340.0, "ema50": 1448.0, "rsi14": 46.1, "pct_vs_ema20": -0.8}},
+            category="us_stock",
+        )
+        self.assertTrue(ok_asml_bear)
 
 
 if __name__ == "__main__":
