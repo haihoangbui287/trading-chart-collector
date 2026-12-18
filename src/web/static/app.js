@@ -2396,6 +2396,9 @@ async function checkAuthStatus() {
     const isAdmin = !state.authEnabled || state.authRole === "admin";
     if ($("btn-manage-users")) {
       $("btn-manage-users").hidden = !(state.authEnabled && isAdmin);
+      const pendingCnt = Number(data.pending_count || 0);
+      $("btn-manage-users").textContent = pendingCnt > 0 ? `+ Tài khoản (${pendingCnt} chờ duyệt)` : "+ Tạo tài khoản";
+      $("btn-manage-users").classList.toggle("btn-pending-alert", pendingCnt > 0);
     }
     if ($("auth-role-badge")) {
       $("auth-role-badge").hidden = !(state.authEnabled && !isAdmin);
@@ -2445,32 +2448,60 @@ function generateRandomPassword(len = 10) {
 function renderUsersTable(users) {
   const tb = $("users-tbody");
   if (!tb) return;
+  const pendingCnt = (users || []).filter((u) => u.status === "pending").length;
+  if ($("btn-manage-users") && !$("btn-manage-users").hidden) {
+    $("btn-manage-users").textContent = pendingCnt > 0 ? `+ Tài khoản (${pendingCnt} chờ duyệt)` : "+ Tạo tài khoản";
+    $("btn-manage-users").classList.toggle("btn-pending-alert", pendingCnt > 0);
+  }
   if (!users || !users.length) {
-    tb.innerHTML = '<tr><td colspan="5" class="empty-cell">Chưa có tài khoản nào.</td></tr>';
+    tb.innerHTML = '<tr><td colspan="6" class="empty-cell">Chưa có tài khoản nào.</td></tr>';
     return;
   }
   tb.innerHTML = users
     .map((u) => {
+      const isPending = u.status === "pending";
       const roleBadge = u.is_primary
         ? '<span class="badge badge-bull">Admin chính</span>'
+        : isPending
+        ? '<span class="badge badge-warn">Chờ duyệt</span>'
         : u.role === "admin"
         ? '<span class="badge badge-bull">Quản trị</span>'
         : '<span class="badge badge-neutral">Chỉ xem</span>';
-      const statusBadge = u.active
+      const statusBadge = isPending
+        ? '<span class="badge badge-warn">Chờ phê duyệt</span>'
+        : u.active
         ? '<span class="badge badge-bull">Hoạt động</span>'
         : '<span class="badge badge-bear">Đã khóa</span>';
+      const tgCell = u.telegram_chat_id
+        ? `<span class="mono" style="font-size:11.5px;">${escapeHtml(u.telegram_chat_id)}</span> ${
+            u.telegram_enabled ? '<span class="badge badge-bull">Bật</span>' : '<span class="badge badge-neutral">Tắt</span>'
+          }`
+        : '<span class="muted-hint">Chưa gắn</span>';
       const uEsc = escapeHtml(u.username);
-      const actions = u.is_primary
-        ? '<span class="muted-hint">Bảo vệ</span>'
-        : `<div class="user-actions">
-            <button type="button" class="btn btn-secondary btn-xs" data-uact="role" data-user="${uEsc}" data-role="${u.role === "admin" ? "viewer" : "admin"}">${u.role === "admin" ? "Hạ Chỉ xem" : "Lên Admin"}</button>
+      let actions = '<span class="muted-hint">Bảo vệ</span>';
+      if (!u.is_primary && isPending) {
+        actions = `<div class="user-actions">
+            <button type="button" class="btn btn-primary btn-xs" data-uact="approve" data-user="${uEsc}" data-role="viewer">✓ Duyệt (Xem)</button>
+            <button type="button" class="btn btn-ai btn-xs" data-uact="approve" data-user="${uEsc}" data-role="admin">✓ Duyệt (Admin)</button>
+            <button type="button" class="btn btn-danger btn-xs" data-uact="reject" data-user="${uEsc}">✕ Từ chối</button>
+          </div>`;
+      } else if (!u.is_primary) {
+        const tgBtn = u.telegram_chat_id
+          ? `<button type="button" class="btn btn-secondary btn-xs" data-uact="tgtoggle" data-user="${uEsc}" data-tgen="${u.telegram_enabled ? "0" : "1"}">${u.telegram_enabled ? "Tắt TG" : "Bật TG"}</button>`
+          : "";
+        actions = `<div class="user-actions">
+            ${tgBtn}
+            <button type="button" class="btn btn-secondary btn-xs" data-uact="settg" data-user="${uEsc}" data-tgid="${escapeHtml(u.telegram_chat_id || "")}">${u.telegram_chat_id ? "Sửa TG" : "Gắn TG"}</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-uact="role" data-user="${uEsc}" data-role="${u.role === "admin" ? "viewer" : "admin"}">${u.role === "admin" ? "Hạ Xem" : "Lên Admin"}</button>
             <button type="button" class="btn btn-secondary btn-xs" data-uact="toggle" data-user="${uEsc}" data-active="${u.active ? "0" : "1"}">${u.active ? "Khóa" : "Mở khóa"}</button>
-            <button type="button" class="btn btn-secondary btn-xs" data-uact="resetpwd" data-user="${uEsc}">Đặt lại MK</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-uact="resetpwd" data-user="${uEsc}">Đặt MK</button>
             <button type="button" class="btn btn-danger btn-xs" data-uact="delete" data-user="${uEsc}">Xóa</button>
           </div>`;
-      return `<tr>
+      }
+      return `<tr class="${isPending ? "row-pending" : ""}">
         <td><strong>${uEsc}</strong></td>
         <td>${roleBadge}</td>
+        <td>${tgCell}</td>
         <td>${escapeHtml(u.note || "—")}</td>
         <td>${statusBadge}</td>
         <td class="num">${actions}</td>
@@ -2481,7 +2512,7 @@ function renderUsersTable(users) {
 
 async function loadUsersList() {
   const tb = $("users-tbody");
-  if (tb) tb.innerHTML = '<tr><td colspan="5" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>';
+  if (tb) tb.innerHTML = '<tr><td colspan="6" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>';
   try {
     const res = await fetch("/api/auth/users");
     if (res.status === 401) {
@@ -2533,13 +2564,14 @@ if ($("create-user-form")) {
     const password = $("u-password").value || "";
     const role = $("u-role").value || "viewer";
     const note = ($("u-note").value || "").trim();
+    const telegram_chat_id = ($("u-tg-id") ? $("u-tg-id").value : "").trim();
     const btn = $("btn-submit-create-user");
     if (btn) btn.disabled = true;
     try {
       const res = await fetch("/api/auth/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password, role, note }),
+        body: JSON.stringify({ username, password, role, note, telegram_chat_id }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -2567,6 +2599,34 @@ if ($("users-tbody")) {
     const act = btn.dataset.uact;
     const uname = btn.dataset.user;
     if (!uname) return;
+    if (act === "approve") {
+      const role = btn.dataset.role || "viewer";
+      const res = await fetch(`/api/auth/users/${encodeURIComponent(uname)}/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || "Không duyệt được tài khoản.");
+        return;
+      }
+      renderUsersTable(data.users || []);
+      showToast(data.message || `Đã duyệt tài khoản '${uname}'.`);
+      return;
+    }
+    if (act === "reject") {
+      if (!window.confirm(`Từ chối và xóa yêu cầu đăng ký '${uname}'?`)) return;
+      const res = await fetch(`/api/auth/users/${encodeURIComponent(uname)}/reject`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || "Không từ chối được yêu cầu.");
+        return;
+      }
+      renderUsersTable(data.users || []);
+      showToast(data.message || `Đã từ chối '${uname}'.`);
+      return;
+    }
     if (act === "delete") {
       if (!window.confirm(`Xác nhận xóa vĩnh viễn tài khoản '${uname}'? Người này sẽ bị đăng xuất ngay lập tức.`)) return;
       const res = await fetch(`/api/auth/users/${encodeURIComponent(uname)}`, { method: "DELETE" });
@@ -2584,6 +2644,16 @@ if ($("users-tbody")) {
       body = { role: btn.dataset.role };
     } else if (act === "toggle") {
       body = { active: btn.dataset.active === "1" };
+    } else if (act === "tgtoggle") {
+      body = { telegram_enabled: btn.dataset.tgen === "1" };
+    } else if (act === "settg") {
+      const cur = btn.dataset.tgid || "";
+      const nextTg = window.prompt(
+        `Nhập Telegram Chat ID cho '${uname}' (để trống nếu muốn gỡ Telegram):`,
+        cur
+      );
+      if (nextTg === null) return;
+      body = { telegram_chat_id: nextTg.trim(), telegram_enabled: Boolean(nextTg.trim()) };
     } else if (act === "resetpwd") {
       const suggested = generateRandomPassword(10);
       const newPwd = window.prompt(`Nhập mật khẩu mới cho '${uname}' (tối thiểu 6 ký tự):`, suggested);

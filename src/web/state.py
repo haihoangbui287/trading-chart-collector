@@ -255,6 +255,7 @@ class MarketStateService:
         self.errors: list[str] = []
 
         cooldown_min = float(os.getenv("TELEGRAM_ALERT_COOLDOWN_MIN", "30"))
+        self.auth_manager: Any = None
         self.gemini = GeminiAdvisor(timezone_name=self.config.timezone)
         self._ai_briefing_sent_slots: set[str] = set()
         self.telegram = TelegramNotifier()
@@ -554,9 +555,142 @@ class MarketStateService:
         except Exception as exc:
             logger.warning("Failed sending Telegram execution event: %s", exc)
 
+    def attach_auth_manager(self, auth_manager: Any) -> None:
+        """Connect WebAuthManager so approved users receive Telegram broadcasts & read-only commands."""
+        self.auth_manager = auth_manager
+        self.telegram.subscriber_chat_ids_provider = lambda: auth_manager.get_approved_telegram_chat_ids(
+            exclude_chat_id=self.telegram.chat_id
+        )
+        self.bot_poller.subscriber_lookup = auth_manager.get_user_by_telegram_chat_id
+
+    def notify_admin_new_registration(self, user_info: dict[str, Any], site_url: str = "") -> bool:
+        """Notify owner on Telegram with 1-tap inline buttons to approve/reject a new registrant."""
+        if not self.telegram.is_configured:
+            return False
+        uname = str(user_info.get("username") or "")
+        note = str(user_info.get("note") or "Không có")
+        tg_cid = str(user_info.get("telegram_chat_id") or "")
+        tg_line = f"Telegram Chat ID: <code>{html.escape(tg_cid)}</code> (sẽ nhận thông báo sau khi duyệt)" if tg_cid else "Telegram Chat ID: <i>Chưa cung cấp</i>"
+        msg = (
+            "🆕 <b>YÊU CẦU ĐĂNG KÝ TÀI KHOẢN MỚI</b>\n"
+            f"• Tên đăng nhập: <b>{html.escape(uname)}</b>\n"
+            f"• Ghi chú / Họ tên: {html.escape(note)}\n"
+            f"• {tg_line}\n"
+            + (f"• Web: {html.escape(site_url)}\n" if site_url else "")
+            + "\nChọn quyền để phê duyệt ngay bên dưới (hoặc duyệt trong mục <b>+ Tạo tài khoản</b> trên web):"
+        )
+        keyboard = {
+            "inline_keyboard": [
+                [
+                    {"text": "✅ Duyệt (Chỉ xem)", "callback_data": f"reg:approve:viewer:{uname}"},
+                    {"text": "👑 Duyệt (Quản trị)", "callback_data": f"reg:approve:admin:{uname}"},
+                ],
+                [{"text": "❌ Từ chối & Xóa", "callback_data": f"reg:reject:{uname}"}],
+            ]
+        }
+        try:
+            self.telegram.send_message(msg, chat_id=self.telegram.chat_id, reply_markup=keyboard, broadcast=False)
+            return True
+        except Exception as exc:
+            logger.warning("Could not notify admin on Telegram about registration '%s': %s", uname, exc)
+            return False
+
+    def notify_user_approved(self, user_info: dict[str, Any], site_url: str = "") -> bool:
+        """Send a Welcome Telegram message to an approved user who linked their Telegram Chat ID."""
+        if not self.telegram.has_token:
+            return False
+        cid = str(user_info.get("telegram_chat_id") or "").strip()
+        if not cid or not user_info.get("telegram_enabled", True):
+            return False
+        uname = str(user_info.get("username") or "")
+        role_txt = "Quản trị (Admin)" if user_info.get("role") == "admin" else "Chỉ xem (Viewer)"
+        url_line = f"🌐 Truy cập web: {html.escape(site_url)}\n" if site_url else ""
+        msg = (
+            "🎉 <b>TÀI KHOẢN TRADING DESK 24/7 ĐÃ ĐƯỢC DUYỆT!</b>\n\n"
+            f"• Tài khoản: <b>{html.escape(uname)}</b>\n"
+            f"• Quyền hạn: <b>{html.escape(role_txt)}</b>\n"
+            f"{url_line}\n"
+            "📩 Từ giờ bạn sẽ tự động nhận tín hiệu, cảnh báo lệnh &amp; bản tin Gemini AI sáng/tối (08:00 &amp; 20:30) tại đây.\n"
+            "💡 Bạn có thể nhắn các lệnh: <code>/ai</code>, <code>/ai ANT</code>, <code>/tomtat</code>, <code>/gia BTC</code>, <code>/lenh</code>."
+        )
+        try:
+            self.telegram.send_message(msg, chat_id=cid, broadcast=False)
+            return True
+        except Exception as exc:
+            logger.warning("Could not send approval welcome to Telegram chat_id=%s: %s", cid, exc)
+            return False
+
     def handle_telegram_callback(self, callback_data: str) -> dict[str, Any]:
         """Execute an interactive Telegram inline button click and sync Web UI + Google Sheet."""
         parts = str(callback_data or "").strip().split(":")
+        if parts and parts[0] == "reg":
+            if self.auth_manager is None:
+                return {
+                    "ok": False,
+                    "changed": False,
+                    "clear_buttons": False,
+                    "show_alert": True,
+                    "toast": "Chức năng duyệt tài khoản chưa sẵn sàng.",
+                }
+            if len(parts) == 4 and parts[1] == "approve" and parts[2] in {"viewer", "admin"}:
+                role = parts[2]
+                uname = parts[3].strip()
+                ok, info = self.auth_manager.approve_user(uname, role=role)
+                if not ok:
+                    return {
+                        "ok": False,
+                        "changed": False,
+                        "clear_buttons": True,
+                        "show_alert": True,
+                        "toast": str(info),
+                    }
+                sent_welcome = self.notify_user_approved(info)
+                role_lbl = "Quản trị (Admin)" if role == "admin" else "Chỉ xem (Viewer)"
+                tg_note = " · Đã gửi thông báo Telegram cho khách." if sent_welcome else ""
+                return {
+                    "ok": True,
+                    "changed": True,
+                    "clear_buttons": True,
+                    "show_alert": False,
+                    "toast": f"Đã duyệt {uname} ({role_lbl})",
+                    "reply_html": f"✅ <b>Đã duyệt tài khoản {html.escape(uname)}</b> với quyền <b>{role_lbl}</b>{tg_note}",
+                }
+            if len(parts) == 3 and parts[1] == "reject":
+                uname = parts[2].strip()
+                ok, info = self.auth_manager.reject_user(uname)
+                if not ok:
+                    return {
+                        "ok": False,
+                        "changed": False,
+                        "clear_buttons": True,
+                        "show_alert": True,
+                        "toast": str(info),
+                    }
+                cid = str(info.get("telegram_chat_id") or "").strip() if isinstance(info, dict) else ""
+                if cid and self.telegram.has_token:
+                    try:
+                        self.telegram.send_message(
+                            f"❌ Yêu cầu đăng ký tài khoản <b>{html.escape(uname)}</b> trên Trading Desk 24/7 đã không được phê duyệt.",
+                            chat_id=cid,
+                            broadcast=False,
+                        )
+                    except Exception:
+                        pass
+                return {
+                    "ok": True,
+                    "changed": True,
+                    "clear_buttons": True,
+                    "show_alert": False,
+                    "toast": f"Đã từ chối {uname}",
+                    "reply_html": f"❌ <b>Đã từ chối &amp; xóa yêu cầu đăng ký {html.escape(uname)}</b>.",
+                }
+            return {
+                "ok": False,
+                "changed": False,
+                "clear_buttons": False,
+                "show_alert": True,
+                "toast": "Yêu cầu duyệt tài khoản không hợp lệ.",
+            }
         if len(parts) != 3 or parts[0] != "ord":
             return {
                 "ok": False,

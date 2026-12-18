@@ -1804,6 +1804,15 @@ body {
   border-radius: 5px;
 }
 
+.row-pending {
+  background: rgba(240, 185, 11, 0.08);
+}
+
+.btn-pending-alert {
+  border-color: rgba(240, 185, 11, 0.7) !important;
+  color: #fcd535 !important;
+}
+
 @media (max-width: 640px) {
   .topbar,
   .workspace {

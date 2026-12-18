@@ -572,10 +572,12 @@ class TelegramNotifier:
         bot_token: str | None = None,
         chat_id: str | None = None,
         timeout: float = 15.0,
+        subscriber_chat_ids_provider: Callable[[], list[str]] | None = None,
     ) -> None:
         self.bot_token = (bot_token if bot_token is not None else os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
         self.chat_id = (chat_id if chat_id is not None else os.getenv("TELEGRAM_CHAT_ID", "")).strip()
         self.timeout = timeout
+        self.subscriber_chat_ids_provider = subscriber_chat_ids_provider
 
     @property
     def is_configured(self) -> bool:
@@ -606,8 +608,10 @@ class TelegramNotifier:
         parse_mode: str = "HTML",
         disable_notification: bool = False,
         reply_markup: dict[str, Any] | None = None,
+        broadcast: bool = True,
     ) -> dict[str, Any]:
-        target_chat = (chat_id or self.chat_id).strip()
+        explicit_target = (chat_id or "").strip()
+        target_chat = explicit_target or self.chat_id
         if not target_chat:
             raise ValueError("Missing TELEGRAM_CHAT_ID")
         # Telegram hard limit is 4096 chars per message.
@@ -621,7 +625,32 @@ class TelegramNotifier:
         }
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
-        return self._call("sendMessage", payload)
+        primary_res = self._call("sendMessage", payload)
+
+        # Broadcast clean read-only copy (no admin inline execution buttons) to approved Telegram subscribers
+        if (not explicit_target) and broadcast and self.subscriber_chat_ids_provider is not None:
+            try:
+                sub_ids = list(self.subscriber_chat_ids_provider() or [])
+            except Exception as exc:
+                logger.debug("Subscriber chat IDs lookup failed: %s", exc)
+                sub_ids = []
+            for sub_cid in sub_ids:
+                cid = str(sub_cid or "").strip()
+                if not cid or cid == target_chat:
+                    continue
+                sub_payload: dict[str, Any] = {
+                    "chat_id": cid,
+                    "text": clipped,
+                    "parse_mode": parse_mode,
+                    "disable_web_page_preview": True,
+                    "disable_notification": disable_notification,
+                }
+                try:
+                    self._call("sendMessage", sub_payload)
+                except Exception as exc:
+                    logger.debug("Broadcast Telegram message to subscriber %s failed: %s", cid, exc)
+
+        return primary_res
 
     def send_chat_action(self, chat_id: str | None = None, action: str = "typing") -> dict[str, Any]:
         target_chat = (chat_id or self.chat_id).strip()
@@ -670,11 +699,13 @@ class TelegramBotPoller:
         allowed_chat_ids: set[str] | None = None,
         action_handler: Callable[[str], dict[str, Any]] | None = None,
         ai_handler: Callable[[str | None], str] | None = None,
+        subscriber_lookup: Callable[[str], dict[str, Any] | None] | None = None,
     ) -> None:
         self.notifier = notifier
         self.state_provider = state_provider
         self.action_handler = action_handler
         self.ai_handler = ai_handler
+        self.subscriber_lookup = subscriber_lookup
         raw_allowed = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").strip()
         parsed_allowed = {c.strip() for c in raw_allowed.split(",") if c.strip()}
         if notifier.chat_id:
@@ -892,10 +923,25 @@ class TelegramBotPoller:
                             chat_id=chat_id,
                         )
                     if text.lower().startswith("/id"):
-                        self.notifier.send_message(f"Chat ID của bạn là: <code>{_esc(chat_id)}</code>", chat_id=chat_id)
+                        self.notifier.send_message(
+                            f"🆔 Chat ID của bạn là: <code>{_esc(chat_id)}</code>\n"
+                            "Hãy sao chép mã này dán vào ô <b>Telegram Chat ID</b> khi đăng ký tài khoản trên web để nhận thông báo sau khi được duyệt.",
+                            chat_id=chat_id,
+                        )
                         continue
-                    if self.allowed_chat_ids and chat_id not in self.allowed_chat_ids:
-                        logger.info("Ignored Telegram command from unauthorized chat_id=%s", chat_id)
+                    is_owner = (not self.allowed_chat_ids) or (chat_id in self.allowed_chat_ids)
+                    sub_user = self.subscriber_lookup(chat_id) if (not is_owner and self.subscriber_lookup) else None
+                    if not is_owner and not sub_user:
+                        if text.lower().startswith("/start"):
+                            self.notifier.send_message(
+                                f"👋 <b>Chào mừng bạn tới Trading Desk 24/7 Bot!</b>\n\n"
+                                f"🆔 Telegram Chat ID của bạn là: <code>{_esc(chat_id)}</code>\n\n"
+                                "Hãy dán mã Chat ID này vào form <b>Đăng ký tài khoản</b> trên website. "
+                                "Ngay khi quản trị viên phê duyệt, bot sẽ tự động gửi tín hiệu, báo cáo AI và mở quyền tra cứu lệnh tại đây.",
+                                chat_id=chat_id,
+                            )
+                        else:
+                            logger.info("Ignored Telegram command from unauthorized chat_id=%s", chat_id)
                         continue
                     if text.startswith("/"):
                         if text.lower().split()[0].split("@")[0] in {"/ai", "/gemini", "/phantich"}:

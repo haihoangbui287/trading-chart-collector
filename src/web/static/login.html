@@ -112,12 +112,76 @@
     }
 
     .login-card {
-      width: min(410px, 100%);
+      width: min(440px, 100%);
       background: var(--card);
       border: 1px solid var(--line);
       border-radius: 16px;
-      padding: 32px 28px 28px;
+      padding: 28px 26px 24px;
       box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+    }
+
+    .auth-tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding: 4px;
+      margin-bottom: 20px;
+      border-radius: 10px;
+      background: var(--deep);
+      border: 1px solid var(--line);
+    }
+
+    .auth-tab {
+      appearance: none;
+      border: none;
+      border-radius: 7px;
+      padding: 9px 10px;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .auth-tab.active {
+      background: var(--hover);
+      color: var(--gold-btn);
+    }
+
+    .success-box {
+      display: none;
+      margin-bottom: 16px;
+      padding: 11px 13px;
+      border-radius: 8px;
+      background: rgba(14, 203, 129, 0.12);
+      border: 1px solid rgba(14, 203, 129, 0.38);
+      color: #6ee7b7;
+      font-size: 13px;
+      font-weight: 500;
+      line-height: 1.5;
+    }
+
+    .success-box.show {
+      display: block;
+    }
+
+    .field-hint {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .field-hint a {
+      color: var(--gold-btn);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    .field-hint a:hover {
+      text-decoration: underline;
     }
 
     .card-title {
@@ -302,11 +366,17 @@
   </header>
 
   <main class="login-main">
-    <section class="login-card" aria-label="Đăng nhập hệ thống">
-      <h1 class="card-title">Đăng nhập</h1>
-      <p class="card-sub">Xác thực tài khoản để truy cập bảng xếp hạng thị trường, đồ thị đa khung và nhật ký bot tự động.</p>
+    <section class="login-card" aria-label="Đăng nhập hoặc đăng ký hệ thống">
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab active" id="tab-login" role="tab" aria-selected="true">Đăng nhập</button>
+        <button type="button" class="auth-tab" id="tab-register" role="tab" aria-selected="false">Đăng ký tài khoản</button>
+      </div>
+
+      <h1 class="card-title" id="card-title">Đăng nhập</h1>
+      <p class="card-sub" id="card-sub">Xác thực tài khoản để truy cập bảng xếp hạng thị trường, đồ thị đa khung và nhật ký bot tự động.</p>
 
       <div class="error-box" id="error-box" role="alert"></div>
+      <div class="success-box" id="success-box" role="status"></div>
 
       <form id="login-form" autocomplete="on">
         <div class="field">
@@ -334,6 +404,48 @@
         <button type="submit" class="submit-btn" id="btn-submit">Đăng nhập</button>
       </form>
 
+      <form id="register-form" autocomplete="off" hidden>
+        <div class="field">
+          <label for="reg-username">Tên đăng nhập muốn tạo</label>
+          <div class="input-wrap">
+            <input id="reg-username" type="text" minlength="2" maxlength="40" placeholder="vd: namnguyen, trader01 (không dấu)" required />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="reg-note">Họ tên / Ghi chú (để quản trị viên nhận diện)</label>
+          <div class="input-wrap">
+            <input id="reg-note" type="text" maxlength="120" placeholder="vd: Anh Nam - nhóm đầu tư" required />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="reg-password">Mật khẩu (tối thiểu 6 ký tự)</label>
+          <div class="input-wrap">
+            <input id="reg-password" type="password" minlength="6" maxlength="100" placeholder="Nhập mật khẩu" autocomplete="new-password" required />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="reg-confirm">Nhập lại mật khẩu</label>
+          <div class="input-wrap">
+            <input id="reg-confirm" type="password" minlength="6" maxlength="100" placeholder="Nhập lại mật khẩu" autocomplete="new-password" required />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="reg-tg-id">Telegram Chat ID (tùy chọn — nhận tín hiệu &amp; bản tin AI)</label>
+          <div class="input-wrap">
+            <input id="reg-tg-id" type="text" maxlength="32" placeholder="vd: 123456789 (bỏ trống nếu chưa cần)" />
+          </div>
+          <div class="field-hint" id="tg-bot-hint">
+            Để nhận thông báo &amp; bản tin AI qua Telegram sau khi được duyệt, hãy mở bot Telegram của hệ thống, bấm <strong>Start</strong> hoặc nhắn <span class="mono">/id</span> để lấy mã Chat ID dán vào đây.
+          </div>
+        </div>
+
+        <button type="submit" class="submit-btn" id="btn-reg-submit">Gửi yêu cầu đăng ký</button>
+      </form>
+
       <div class="card-foot">
         <span>Cookie mã hóa HttpOnly</span>
         <span class="mono">61 Assets · 24/7</span>
@@ -343,10 +455,69 @@
 
   <script>
     const form = document.getElementById("login-form");
+    const regForm = document.getElementById("register-form");
+    const tabLogin = document.getElementById("tab-login");
+    const tabRegister = document.getElementById("tab-register");
+    const cardTitle = document.getElementById("card-title");
+    const cardSub = document.getElementById("card-sub");
     const errBox = document.getElementById("error-box");
+    const okBox = document.getElementById("success-box");
     const submitBtn = document.getElementById("btn-submit");
+    const regSubmitBtn = document.getElementById("btn-reg-submit");
     const pwdInput = document.getElementById("password");
     const toggleBtn = document.getElementById("btn-toggle-pwd");
+
+    function clearAlerts() {
+      errBox.classList.remove("show");
+      okBox.classList.remove("show");
+    }
+
+    function showError(msg) {
+      okBox.classList.remove("show");
+      errBox.textContent = msg;
+      errBox.classList.add("show");
+    }
+
+    function showSuccess(msg) {
+      errBox.classList.remove("show");
+      okBox.textContent = msg;
+      okBox.classList.add("show");
+    }
+
+    function switchMode(mode) {
+      clearAlerts();
+      const isReg = mode === "register";
+      tabLogin.classList.toggle("active", !isReg);
+      tabRegister.classList.toggle("active", isReg);
+      tabLogin.setAttribute("aria-selected", !isReg ? "true" : "false");
+      tabRegister.setAttribute("aria-selected", isReg ? "true" : "false");
+      form.hidden = isReg;
+      regForm.hidden = !isReg;
+      cardTitle.textContent = isReg ? "Đăng ký tài khoản" : "Đăng nhập";
+      cardSub.textContent = isReg
+        ? "Gửi yêu cầu cấp quyền truy cập Trading Desk 24/7. Sau khi quản trị viên phê duyệt, bạn có thể đăng nhập và nhận thông báo Telegram."
+        : "Xác thực tài khoản để truy cập bảng xếp hạng thị trường, đồ thị đa khung và nhật ký bot tự động.";
+    }
+
+    tabLogin.addEventListener("click", () => switchMode("login"));
+    tabRegister.addEventListener("click", () => switchMode("register"));
+
+    // Load Telegram bot username so registrants can click straight to the bot for /id
+    fetch("/api/auth/bot-info")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.telegram_bot_username) {
+          const bot = d.telegram_bot_username;
+          const hint = document.getElementById("tg-bot-hint");
+          if (hint) {
+            hint.innerHTML =
+              `Muốn nhận thông báo qua Telegram sau khi được duyệt? Mở ` +
+              `<a href="https://t.me/${encodeURIComponent(bot)}" target="_blank" rel="noopener">@${bot}</a>, ` +
+              `bấm <strong>Start</strong> (hoặc nhắn <span class="mono">/id</span>) để lấy Chat ID dán vào ô trên.`;
+          }
+        }
+      })
+      .catch(() => {});
 
     toggleBtn.addEventListener("click", () => {
       const showing = pwdInput.type === "text";
@@ -355,14 +526,9 @@
       pwdInput.focus();
     });
 
-    function showError(msg) {
-      errBox.textContent = msg;
-      errBox.classList.add("show");
-    }
-
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      errBox.classList.remove("show");
+      clearAlerts();
       submitBtn.disabled = true;
       submitBtn.textContent = "Đang xác thực...";
 
@@ -388,6 +554,52 @@
       } finally {
         submitBtn.disabled = false;
         submitBtn.textContent = "Đăng nhập";
+      }
+    });
+
+    regForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      clearAlerts();
+      const username = document.getElementById("reg-username").value.trim();
+      const note = document.getElementById("reg-note").value.trim();
+      const password = document.getElementById("reg-password").value;
+      const confirm = document.getElementById("reg-confirm").value;
+      const tgId = document.getElementById("reg-tg-id").value.trim();
+
+      if (password !== confirm) {
+        showError("Mật khẩu nhập lại không khớp.");
+        return;
+      }
+
+      regSubmitBtn.disabled = true;
+      regSubmitBtn.textContent = "Đang gửi yêu cầu...";
+      try {
+        const res = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username,
+            password,
+            note,
+            telegram_chat_id: tgId,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showError(data.detail || "Không gửi được yêu cầu đăng ký.");
+          return;
+        }
+        regForm.reset();
+        showSuccess(
+          `Đã gửi yêu cầu đăng ký tài khoản '${username}' thành công! ` +
+          `Quản trị viên đã nhận thông báo phê duyệt` +
+          (tgId ? ` — khi được duyệt, bot sẽ nhắn thông báo ngay tới Telegram Chat ID ${tgId}.` : `. Hãy chờ quản trị viên duyệt để đăng nhập.`)
+        );
+      } catch (_) {
+        showError("Không kết nối được tới máy chủ. Vui lòng thử lại.");
+      } finally {
+        regSubmitBtn.disabled = false;
+        regSubmitBtn.textContent = "Gửi yêu cầu đăng ký";
       }
     });
   </script>

@@ -101,3 +101,68 @@ def test_admin_creates_viewer_enforces_rbac_and_revokes(tmp_path: Path) -> None:
     assert admin_client.patch("/api/auth/users/khach01", json={"active": True}).status_code == 200
     assert admin_client.delete("/api/auth/users/khach01").status_code == 200
     assert len(auth.list_users()) == 1
+
+
+def test_self_registration_approval_and_telegram_broadcast(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    client, auth = _make_auth_app(tmp_path)
+    svc = client.app.state.market_service
+    svc.telegram.bot_token = "fake-token"
+    svc.telegram.chat_id = "999000111"
+
+    sent_calls: list[dict] = []
+
+    def fake_call(method: str, payload: dict | None = None, timeout: float | None = None) -> dict:
+        sent_calls.append({"method": method, "payload": dict(payload or {})})
+        return {"ok": True, "result": {}}
+
+    with patch.object(svc.telegram, "_call", side_effect=fake_call):
+        # 1. Guest self-registers with Telegram Chat ID (no login needed)
+        reg_res = client.post(
+            "/api/auth/register",
+            json={
+                "username": "namtrader",
+                "password": "myPassword99",
+                "note": "Anh Nam",
+                "telegram_chat_id": "555888777",
+            },
+        )
+        assert reg_res.status_code == 201
+        # Admin got a Telegram alert with Approve/Reject inline buttons (NOT broadcast to others)
+        assert len(sent_calls) == 1
+        assert sent_calls[0]["payload"]["chat_id"] == "999000111"
+        assert "reply_markup" in sent_calls[0]["payload"]
+        assert "namtrader" in sent_calls[0]["payload"]["text"]
+
+        # 2. Pending guest cannot log in yet
+        login_pending = client.post("/api/auth/login", json={"username": "namtrader", "password": "myPassword99"})
+        assert login_pending.status_code == 401
+        assert "chờ quản trị viên phê duyệt" in login_pending.json()["detail"]
+
+        # 3. Admin approves directly via Telegram inline button callback `reg:approve:viewer:namtrader`
+        cb_res = svc.handle_telegram_callback("reg:approve:viewer:namtrader")
+        assert cb_res["ok"] is True
+        assert cb_res["clear_buttons"] is True
+        # Guest immediately received Welcome message on their Telegram Chat ID 555888777
+        assert sent_calls[-1]["payload"]["chat_id"] == "555888777"
+        assert "ĐÃ ĐƯỢC DUYỆT" in sent_calls[-1]["payload"]["text"]
+
+        # 4. Now guest can log in cleanly as viewer
+        guest_client = TestClient(client.app)
+        login_ok = guest_client.post("/api/auth/login", json={"username": "namtrader", "password": "myPassword99"})
+        assert login_ok.status_code == 200
+        assert guest_client.get("/api/auth/status").json()["role"] == "viewer"
+
+        # 5. Broadcast alert goes to BOTH owner (with buttons) AND approved subscriber (clean copy, NO buttons!)
+        sent_calls.clear()
+        svc.telegram.send_message(
+            "🎯 <b>TÍN HIỆU TP1</b>",
+            reply_markup={"inline_keyboard": [[{"text": "✅ Chốt", "callback_data": "ord:tp1:1"}]]},
+        )
+        assert len(sent_calls) == 2
+        by_cid = {c["payload"]["chat_id"]: c["payload"] for c in sent_calls}
+        assert "reply_markup" in by_cid["999000111"]
+        assert "reply_markup" not in by_cid["555888777"]
+        assert "TÍN HIỆU TP1" in by_cid["555888777"]["text"]
+

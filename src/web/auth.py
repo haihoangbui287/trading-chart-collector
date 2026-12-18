@@ -19,7 +19,10 @@ SESSION_COOKIE_NAME = "td_session"
 PBKDF2_ITERATIONS = 260_000
 DEFAULT_AUTH_CONFIG_PATH = Path("data/auth_config.json")
 VALID_ROLES = frozenset({"admin", "viewer"})
+VALID_STATUSES = frozenset({"approved", "pending"})
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{2,40}$")
+TELEGRAM_CHAT_ID_RE = re.compile(r"^-?\d{5,20}$")
+MAX_PENDING_REGISTRATIONS = 50
 
 
 def hash_password(password: str, salt_hex: str | None = None, iterations: int = PBKDF2_ITERATIONS) -> str:
@@ -62,8 +65,32 @@ def _validate_username(username: str) -> tuple[bool, str]:
     return True, clean
 
 
+def _validate_telegram_chat_id(chat_id: str | None) -> tuple[bool, str]:
+    clean = str(chat_id or "").strip()
+    if not clean:
+        return True, ""
+    if not TELEGRAM_CHAT_ID_RE.match(clean):
+        return False, "Telegram Chat ID không hợp lệ (chỉ gồm chữ số, ví dụ lấy bằng lệnh /id trên bot)."
+    return True, clean
+
+
+def _public_user_dict(u: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "username": u["username"],
+        "role": u["role"],
+        "status": u.get("status", "approved"),
+        "note": u.get("note", ""),
+        "active": bool(u.get("active", True)),
+        "is_primary": bool(u.get("is_primary", False)),
+        "telegram_chat_id": str(u.get("telegram_chat_id") or ""),
+        "telegram_enabled": bool(u.get("telegram_enabled", False)),
+        "created_at": int(u.get("created_at") or 0),
+        "updated_at": int(u.get("updated_at") or 0),
+    }
+
+
 class WebAuthManager:
-    """Manages multi-user login verification, RBAC roles, signed HttpOnly cookies, and brute-force throttling."""
+    """Manages multi-user login, self-registration approval queue, RBAC roles, and Telegram subscriber routing."""
 
     def __init__(
         self,
@@ -76,6 +103,7 @@ class WebAuthManager:
         self.window_sec = window_sec
         self._lock = threading.Lock()
         self._failed_attempts: dict[str, deque[float]] = {}
+        self._reg_attempts: dict[str, deque[float]] = {}
         self._fallback_secret = secrets.token_hex(32)
         self._cached_env_hash: tuple[str, str] | None = None
 
@@ -117,16 +145,19 @@ class WebAuthManager:
                 primary_hash = hash_password(env_pwd_plain, salt_hex=salt_hex)
                 self._cached_env_hash = (env_pwd_plain, primary_hash)
 
-        # Build unified users map (primary owner always first & preserved as admin)
         users_by_lower: dict[str, dict[str, Any]] = {}
         if primary_hash:
+            owner_tg = str(file_cfg.get("telegram_chat_id") or os.getenv("TELEGRAM_CHAT_ID") or "").strip()
             users_by_lower[primary_username.lower()] = {
                 "username": primary_username,
                 "password_hash": primary_hash,
                 "role": "admin",
+                "status": "approved",
                 "note": "Chủ sở hữu (Admin chính)",
                 "active": True,
                 "is_primary": True,
+                "telegram_chat_id": owner_tg,
+                "telegram_enabled": bool(owner_tg),
                 "created_at": int(file_cfg.get("created_at") or file_cfg.get("updated_at") or 0),
                 "updated_at": int(file_cfg.get("updated_at") or 0),
             }
@@ -143,18 +174,25 @@ class WebAuthManager:
                 role = str(item.get("role") or "viewer").strip().lower()
                 if role not in VALID_ROLES:
                     role = "viewer"
+                status = str(item.get("status") or "approved").strip().lower()
+                if status not in VALID_STATUSES:
+                    status = "approved"
+                tg_id = str(item.get("telegram_chat_id") or "").strip()
+                tg_en = bool(item.get("telegram_enabled", bool(tg_id))) and bool(tg_id)
                 key = u.lower()
                 if key == primary_username.lower() and key in users_by_lower:
-                    # Keep primary owner's role=admin & active=True always protected
                     users_by_lower[key]["note"] = str(item.get("note") or users_by_lower[key]["note"])
                     continue
                 users_by_lower[key] = {
                     "username": u,
                     "password_hash": ph,
                     "role": role,
+                    "status": status,
                     "note": str(item.get("note") or "").strip()[:120],
-                    "active": bool(item.get("active", True)),
+                    "active": bool(item.get("active", status == "approved")),
                     "is_primary": False,
+                    "telegram_chat_id": tg_id,
+                    "telegram_enabled": tg_en,
                     "created_at": int(item.get("created_at") or 0),
                     "updated_at": int(item.get("updated_at") or 0),
                 }
@@ -183,8 +221,10 @@ class WebAuthManager:
         primary_key = st["username"].lower()
         primary = users_map.get(primary_key)
         if not primary:
-            # Promote first active admin as primary
-            primary = next((u for u in users_map.values() if u.get("role") == "admin" and u.get("active")), None)
+            primary = next(
+                (u for u in users_map.values() if u.get("role") == "admin" and u.get("active") and u.get("status") == "approved"),
+                None,
+            )
         if not primary:
             raise ValueError("Không thể lưu cấu hình khi không còn tài khoản quản trị.")
 
@@ -196,8 +236,11 @@ class WebAuthManager:
                 "username": u["username"],
                 "password_hash": u["password_hash"],
                 "role": u["role"],
+                "status": u.get("status", "approved"),
                 "note": u.get("note", ""),
                 "active": bool(u.get("active", True)),
+                "telegram_chat_id": str(u.get("telegram_chat_id") or ""),
+                "telegram_enabled": bool(u.get("telegram_enabled", False)) and bool(u.get("telegram_chat_id")),
                 "created_at": int(u.get("created_at") or now),
                 "updated_at": int(u.get("updated_at") or now),
             }
@@ -232,34 +275,58 @@ class WebAuthManager:
     def get_user_info(self, username: str) -> dict[str, Any] | None:
         st = self._get_effective_state()
         u = st["users"].get(str(username or "").strip().lower())
-        if not u:
-            return None
-        return {
-            "username": u["username"],
-            "role": u["role"],
-            "note": u.get("note", ""),
-            "active": bool(u.get("active", True)),
-            "is_primary": bool(u.get("is_primary", False)),
-            "created_at": int(u.get("created_at") or 0),
-            "updated_at": int(u.get("updated_at") or 0),
-        }
+        return _public_user_dict(u) if u else None
 
     def list_users(self) -> list[dict[str, Any]]:
         st = self._get_effective_state()
-        items = [
-            {
-                "username": u["username"],
-                "role": u["role"],
-                "note": u.get("note", ""),
-                "active": bool(u.get("active", True)),
-                "is_primary": bool(u.get("is_primary", False)),
-                "created_at": int(u.get("created_at") or 0),
-                "updated_at": int(u.get("updated_at") or 0),
-            }
-            for u in st["users"].values()
-        ]
-        items.sort(key=lambda x: (0 if x["is_primary"] else 1, 0 if x["role"] == "admin" else 1, x["username"].lower()))
+        items = [_public_user_dict(u) for u in st["users"].values()]
+        # Pending first so admins see new approval requests immediately, then primary admin, then others
+        items.sort(
+            key=lambda x: (
+                0 if x["status"] == "pending" else 1,
+                0 if x["is_primary"] else 1,
+                0 if x["role"] == "admin" else 1,
+                x["username"].lower(),
+            )
+        )
         return items
+
+    def list_pending_users(self) -> list[dict[str, Any]]:
+        return [u for u in self.list_users() if u.get("status") == "pending"]
+
+    def get_approved_telegram_chat_ids(self, exclude_chat_id: str | None = None) -> list[str]:
+        """Return all unique Telegram Chat IDs of approved, active, Telegram-enabled users."""
+        st = self._get_effective_state()
+        ex = str(exclude_chat_id or "").strip()
+        seen: set[str] = set()
+        result: list[str] = []
+        for u in st["users"].values():
+            if u.get("is_primary"):
+                continue
+            if u.get("status", "approved") != "approved" or not u.get("active", True):
+                continue
+            if not u.get("telegram_enabled", False):
+                continue
+            cid = str(u.get("telegram_chat_id") or "").strip()
+            if not cid or cid == ex or cid in seen:
+                continue
+            seen.add(cid)
+            result.append(cid)
+        return result
+
+    def get_user_by_telegram_chat_id(self, chat_id: str) -> dict[str, Any] | None:
+        cid = str(chat_id or "").strip()
+        if not cid:
+            return None
+        st = self._get_effective_state()
+        for u in st["users"].values():
+            if u.get("is_primary"):
+                continue
+            if u.get("status", "approved") != "approved" or not u.get("active", True):
+                continue
+            if str(u.get("telegram_chat_id") or "").strip() == cid:
+                return _public_user_dict(u)
+        return None
 
     def create_session_token(self, username: str, remember: bool = True) -> tuple[str, int]:
         st = self._get_effective_state()
@@ -296,7 +363,7 @@ class WebAuthManager:
                 return None
             uname = str(payload.get("u") or "").strip()
             u = st["users"].get(uname.lower())
-            if not u or not u.get("active", True):
+            if not u or u.get("status", "approved") != "approved" or not u.get("active", True):
                 return None
             if not hmac.compare_digest(uname, u["username"]):
                 return None
@@ -342,6 +409,17 @@ class WebAuthManager:
         with self._lock:
             self._failed_attempts.pop(client_ip, None)
 
+    def _is_reg_rate_limited_locked(self, client_ip: str) -> tuple[bool, int]:
+        now = time.time()
+        dq = self._reg_attempts.get(client_ip)
+        if not dq:
+            return False, 0
+        while dq and now - dq[0] > 600:
+            dq.popleft()
+        if len(dq) >= 5:
+            return True, max(1, int(600 - (now - dq[0])))
+        return False, 0
+
     def authenticate(self, username: str, password: str, client_ip: str = "local") -> tuple[bool, str]:
         limited, retry_after = self.is_rate_limited(client_ip)
         if limited:
@@ -354,15 +432,122 @@ class WebAuthManager:
         clean_u = str(username or "").strip()
         user_rec = st["users"].get(clean_u.lower())
         if user_rec:
-            if not user_rec.get("active", True):
-                self.record_failure(client_ip)
-                return False, "Tài khoản này đã bị tạm khóa bởi quản trị viên."
             if verify_password(str(password or ""), user_rec["password_hash"]):
+                if user_rec.get("status") == "pending":
+                    return False, "Tài khoản của bạn đã đăng ký và đang chờ quản trị viên phê duyệt."
+                if not user_rec.get("active", True):
+                    return False, "Tài khoản này đã bị tạm khóa bởi quản trị viên."
                 self.clear_failures(client_ip)
                 return True, user_rec["username"]
 
         self.record_failure(client_ip)
         return False, "Sai tên đăng nhập hoặc mật khẩu."
+
+    def register_user(
+        self,
+        username: str,
+        password: str,
+        *,
+        note: str = "",
+        telegram_chat_id: str = "",
+        client_ip: str = "local",
+    ) -> tuple[bool, Any]:
+        """Public self-registration: creates a pending account awaiting admin approval."""
+        with self._lock:
+            limited, retry_after = self._is_reg_rate_limited_locked(client_ip)
+            if limited:
+                return False, f"Bạn gửi yêu cầu đăng ký quá nhanh. Vui lòng thử lại sau {retry_after} giây."
+
+            ok_u, clean_u = _validate_username(username)
+            if not ok_u:
+                return False, clean_u
+            clean_pwd = str(password or "")
+            if len(clean_pwd) < 6:
+                return False, "Mật khẩu phải có ít nhất 6 ký tự."
+            ok_tg, clean_tg = _validate_telegram_chat_id(telegram_chat_id)
+            if not ok_tg:
+                return False, clean_tg
+
+            st = self._get_effective_state()
+            users = dict(st["users"])
+            if not users:
+                return False, "Hệ thống chưa kích hoạt chế độ tài khoản."
+            if clean_u.lower() in users:
+                return False, f"Tên đăng nhập '{clean_u}' đã tồn tại. Vui lòng chọn tên khác."
+
+            pending_cnt = sum(1 for u in users.values() if u.get("status") == "pending")
+            if pending_cnt >= MAX_PENDING_REGISTRATIONS:
+                return False, "Danh sách chờ duyệt hiện đã đầy. Vui lòng liên hệ quản trị viên."
+
+            now = int(time.time())
+            rec = {
+                "username": clean_u,
+                "password_hash": hash_password(clean_pwd),
+                "role": "viewer",
+                "status": "pending",
+                "note": str(note or "").strip()[:120],
+                "active": False,
+                "is_primary": False,
+                "telegram_chat_id": clean_tg,
+                "telegram_enabled": bool(clean_tg),
+                "created_at": now,
+                "updated_at": now,
+            }
+            users[clean_u.lower()] = rec
+            self._persist_state(st, users)
+            dq = self._reg_attempts.setdefault(client_ip, deque())
+            dq.append(time.time())
+            return True, _public_user_dict(rec)
+
+    def approve_user(
+        self,
+        username: str,
+        *,
+        role: str = "viewer",
+        telegram_enabled: bool | None = None,
+    ) -> tuple[bool, Any]:
+        """Approve a pending user and activate their login + optional Telegram notifications."""
+        with self._lock:
+            clean_role = str(role or "viewer").strip().lower()
+            if clean_role not in VALID_ROLES:
+                return False, "Vai trò chỉ hỗ trợ 'viewer' hoặc 'admin'."
+            st = self._get_effective_state()
+            users = dict(st["users"])
+            key = str(username or "").strip().lower()
+            target = users.get(key)
+            if not target:
+                return False, f"Không tìm thấy tài khoản '{username}'."
+            if target.get("is_primary"):
+                return True, _public_user_dict(target)
+
+            updated = dict(target)
+            updated["status"] = "approved"
+            updated["active"] = True
+            updated["role"] = clean_role
+            if telegram_enabled is not None:
+                updated["telegram_enabled"] = bool(telegram_enabled) and bool(updated.get("telegram_chat_id"))
+            else:
+                updated["telegram_enabled"] = bool(updated.get("telegram_chat_id"))
+            updated["updated_at"] = int(time.time())
+            users[key] = updated
+            self._persist_state(st, users)
+            return True, _public_user_dict(updated)
+
+    def reject_user(self, username: str) -> tuple[bool, Any]:
+        """Reject and remove a pending registration."""
+        with self._lock:
+            st = self._get_effective_state()
+            users = dict(st["users"])
+            key = str(username or "").strip().lower()
+            target = users.get(key)
+            if not target:
+                return False, f"Không tìm thấy yêu cầu đăng ký '{username}'."
+            if target.get("is_primary") or target.get("status") != "pending":
+                return False, "Chỉ có thể từ chối các tài khoản đang ở trạng thái chờ duyệt."
+            info = _public_user_dict(target)
+            del users[key]
+            self._persist_state(st, users)
+            return True, info
 
     def create_user(
         self,
@@ -370,6 +555,8 @@ class WebAuthManager:
         password: str,
         role: str = "viewer",
         note: str = "",
+        telegram_chat_id: str = "",
+        telegram_enabled: bool | None = None,
     ) -> tuple[bool, Any]:
         with self._lock:
             ok_u, clean_u = _validate_username(username)
@@ -381,6 +568,9 @@ class WebAuthManager:
             clean_role = str(role or "viewer").strip().lower()
             if clean_role not in VALID_ROLES:
                 return False, "Vai trò chỉ hỗ trợ 'viewer' (chỉ xem) hoặc 'admin' (quản trị)."
+            ok_tg, clean_tg = _validate_telegram_chat_id(telegram_chat_id)
+            if not ok_tg:
+                return False, clean_tg
 
             st = self._get_effective_state()
             users = dict(st["users"])
@@ -390,26 +580,23 @@ class WebAuthManager:
                 return False, f"Tên đăng nhập '{clean_u}' đã tồn tại."
 
             now = int(time.time())
-            users[clean_u.lower()] = {
+            tg_en = bool(clean_tg) if telegram_enabled is None else (bool(telegram_enabled) and bool(clean_tg))
+            rec = {
                 "username": clean_u,
                 "password_hash": hash_password(clean_pwd),
                 "role": clean_role,
+                "status": "approved",
                 "note": str(note or "").strip()[:120],
                 "active": True,
                 "is_primary": False,
+                "telegram_chat_id": clean_tg,
+                "telegram_enabled": tg_en,
                 "created_at": now,
                 "updated_at": now,
             }
+            users[clean_u.lower()] = rec
             self._persist_state(st, users)
-            return True, {
-                "username": clean_u,
-                "role": clean_role,
-                "note": str(note or "").strip()[:120],
-                "active": True,
-                "is_primary": False,
-                "created_at": now,
-                "updated_at": now,
-            }
+            return True, _public_user_dict(rec)
 
     def update_user(
         self,
@@ -419,6 +606,8 @@ class WebAuthManager:
         role: str | None = None,
         active: bool | None = None,
         note: str | None = None,
+        telegram_chat_id: str | None = None,
+        telegram_enabled: bool | None = None,
     ) -> tuple[bool, Any]:
         with self._lock:
             st = self._get_effective_state()
@@ -442,31 +631,38 @@ class WebAuthManager:
                 updated["role"] = clean_role
             if active is not None:
                 updated["active"] = bool(active)
+                if active and updated.get("status") == "pending":
+                    updated["status"] = "approved"
             if note is not None:
                 updated["note"] = str(note).strip()[:120]
+            if telegram_chat_id is not None:
+                ok_tg, clean_tg = _validate_telegram_chat_id(telegram_chat_id)
+                if not ok_tg:
+                    return False, clean_tg
+                updated["telegram_chat_id"] = clean_tg
+                if clean_tg and telegram_enabled is None:
+                    updated["telegram_enabled"] = True
+                elif not clean_tg:
+                    updated["telegram_enabled"] = False
+            if telegram_enabled is not None:
+                updated["telegram_enabled"] = bool(telegram_enabled) and bool(updated.get("telegram_chat_id"))
             if password is not None and password != "":
                 if len(password) < 6:
                     return False, "Mật khẩu mới phải có ít nhất 6 ký tự."
                 updated["password_hash"] = hash_password(password)
 
-            # Ensure at least one active admin always remains
             users[key] = updated
-            active_admins = [u for u in users.values() if u.get("role") == "admin" and u.get("active", True)]
+            active_admins = [
+                u for u in users.values()
+                if u.get("role") == "admin" and u.get("active", True) and u.get("status", "approved") == "approved"
+            ]
             if not active_admins:
                 return False, "Hệ thống phải còn ít nhất 1 tài khoản quản trị đang hoạt động."
 
             updated["updated_at"] = int(time.time())
             users[key] = updated
             self._persist_state(st, users)
-            return True, {
-                "username": updated["username"],
-                "role": updated["role"],
-                "note": updated.get("note", ""),
-                "active": bool(updated.get("active", True)),
-                "is_primary": bool(updated.get("is_primary", False)),
-                "created_at": int(updated.get("created_at") or 0),
-                "updated_at": int(updated.get("updated_at") or 0),
-            }
+            return True, _public_user_dict(updated)
 
     def delete_user(self, username: str) -> tuple[bool, str]:
         with self._lock:
@@ -479,7 +675,10 @@ class WebAuthManager:
             if target.get("is_primary"):
                 return False, "Không thể xóa tài khoản quản trị chính."
             del users[key]
-            active_admins = [u for u in users.values() if u.get("role") == "admin" and u.get("active", True)]
+            active_admins = [
+                u for u in users.values()
+                if u.get("role") == "admin" and u.get("active", True) and u.get("status", "approved") == "approved"
+            ]
             if not active_admins:
                 return False, "Hệ thống phải còn ít nhất 1 tài khoản quản trị đang hoạt động."
             self._persist_state(st, users)
@@ -502,7 +701,6 @@ class WebAuthManager:
             actor_key = str(actor_username or st["username"]).strip().lower()
             target = users.get(actor_key)
 
-            # First-time bootstrap when auth wasn't enabled yet
             if not target and not st["enabled"]:
                 ok_u, target_user = _validate_username(new_username or st["username"])
                 if not ok_u:
@@ -512,9 +710,12 @@ class WebAuthManager:
                     "username": target_user,
                     "password_hash": hash_password(clean_new),
                     "role": "admin",
+                    "status": "approved",
                     "note": "Chủ sở hữu (Admin chính)",
                     "active": True,
                     "is_primary": True,
+                    "telegram_chat_id": "",
+                    "telegram_enabled": False,
                     "created_at": now,
                     "updated_at": now,
                 }
@@ -532,7 +733,6 @@ class WebAuthManager:
             if not ok_u:
                 return False, clean_target_u
 
-            # Non-primary users keep their assigned username unless unchanged
             if (not target.get("is_primary")) and clean_target_u.lower() != target["username"].lower():
                 return False, "Chỉ quản trị viên chính mới được đổi tên đăng nhập."
             if clean_target_u.lower() != actor_key and clean_target_u.lower() in users:

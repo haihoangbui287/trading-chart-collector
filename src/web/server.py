@@ -95,11 +95,25 @@ class ChangePasswordRequest(BaseModel):
     new_username: str | None = Field(default=None, min_length=2, max_length=40)
 
 
+class RegisterRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=40)
+    password: str = Field(..., min_length=6, max_length=200)
+    note: str = Field(default="", max_length=120)
+    telegram_chat_id: str = Field(default="", max_length=32)
+
+
 class CreateUserRequest(BaseModel):
     username: str = Field(..., min_length=2, max_length=40)
     password: str = Field(..., min_length=6, max_length=200)
     role: str = Field(default="viewer")
     note: str = Field(default="", max_length=120)
+    telegram_chat_id: str = Field(default="", max_length=32)
+    telegram_enabled: bool | None = None
+
+
+class ApproveUserRequest(BaseModel):
+    role: str = Field(default="viewer")
+    telegram_enabled: bool | None = None
 
 
 class UpdateUserRequest(BaseModel):
@@ -107,13 +121,17 @@ class UpdateUserRequest(BaseModel):
     role: str | None = None
     active: bool | None = None
     note: str | None = Field(default=None, max_length=120)
+    telegram_chat_id: str | None = Field(default=None, max_length=32)
+    telegram_enabled: bool | None = None
 
 
 _PUBLIC_EXACT_PATHS = frozenset({
     "/login",
     "/api/auth/login",
+    "/api/auth/register",
     "/api/auth/logout",
     "/api/auth/status",
+    "/api/auth/bot-info",
     "/api/health",
 })
 
@@ -139,6 +157,7 @@ def create_app(
     """Create configured FastAPI app (accepts injected service & auth manager for unit tests)."""
     state_service = service or MarketStateService(config=load_config(), enable_background=enable_background)
     auth = auth_manager or WebAuthManager()
+    state_service.attach_auth_manager(auth)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -202,18 +221,51 @@ def create_app(
             return HTMLResponse("<h1>Trang đăng nhập chưa được khởi tạo</h1>", status_code=503)
         return FileResponse(login_path, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/auth/bot-info")
+    def auth_bot_info() -> dict[str, Any]:
+        return {
+            "telegram_bot_username": state_service.bot_poller.bot_username or "",
+            "telegram_configured": state_service.telegram.is_configured,
+        }
+
     @app.get("/api/auth/status")
     def auth_status(request: Request) -> dict[str, Any]:
         user = getattr(request.state, "auth_user", None)
         role = getattr(request.state, "auth_role", None)
         is_primary = bool(getattr(request.state, "auth_is_primary", False))
+        is_admin = (not auth.is_enabled) or (role == "admin")
+        pending_count = len(auth.list_pending_users()) if (user and is_admin) else 0
         return {
             "enabled": auth.is_enabled,
             "authenticated": bool(user) if auth.is_enabled else True,
             "username": user if (user or not auth.is_enabled) else None,
             "role": role if (user or not auth.is_enabled) else None,
             "is_primary": is_primary if (user or not auth.is_enabled) else False,
+            "pending_count": pending_count,
         }
+
+    @app.post("/api/auth/register")
+    async def auth_register(body: RegisterRequest, request: Request) -> JSONResponse:
+        ip = _client_ip(request)
+        ok, info = auth.register_user(
+            username=body.username,
+            password=body.password,
+            note=body.note,
+            telegram_chat_id=body.telegram_chat_id,
+            client_ip=ip,
+        )
+        if not ok:
+            return JSONResponse({"detail": str(info)}, status_code=400)
+        site_url = str(request.base_url).rstrip("/")
+        await asyncio.to_thread(state_service.notify_admin_new_registration, info, site_url)
+        return JSONResponse(
+            {
+                "ok": True,
+                "user": info,
+                "message": "Đã gửi yêu cầu đăng ký! Vui lòng chờ quản trị viên phê duyệt.",
+            },
+            status_code=201,
+        )
 
     @app.post("/api/auth/login")
     def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
@@ -283,19 +335,73 @@ def create_app(
         return {"users": auth.list_users()}
 
     @app.post("/api/auth/users")
-    def auth_create_user(body: CreateUserRequest, request: Request) -> JSONResponse:
+    async def auth_create_user(body: CreateUserRequest, request: Request) -> JSONResponse:
         _require_admin(request)
         ok, info = auth.create_user(
             username=body.username,
             password=body.password,
             role=body.role,
             note=body.note,
+            telegram_chat_id=body.telegram_chat_id,
+            telegram_enabled=body.telegram_enabled,
         )
         if not ok:
             return JSONResponse({"detail": str(info)}, status_code=400)
+        if info.get("telegram_chat_id") and info.get("telegram_enabled"):
+            site_url = str(request.base_url).rstrip("/")
+            await asyncio.to_thread(state_service.notify_user_approved, info, site_url)
         return JSONResponse(
             {"ok": True, "user": info, "users": auth.list_users(), "message": f"Đã tạo tài khoản '{info['username']}'."},
             status_code=201,
+        )
+
+    @app.post("/api/auth/users/{username}/approve")
+    async def auth_approve_user(username: str, request: Request, body: ApproveUserRequest | None = None) -> JSONResponse:
+        _require_admin(request)
+        role = body.role if body else "viewer"
+        tg_en = body.telegram_enabled if body else None
+        ok, info = auth.approve_user(username=username, role=role, telegram_enabled=tg_en)
+        if not ok:
+            return JSONResponse({"detail": str(info)}, status_code=400)
+        site_url = str(request.base_url).rstrip("/")
+        notified = await asyncio.to_thread(state_service.notify_user_approved, info, site_url)
+        return JSONResponse(
+            {
+                "ok": True,
+                "user": info,
+                "telegram_notified": notified,
+                "users": auth.list_users(),
+                "message": f"Đã duyệt tài khoản '{info['username']}'."
+                + (" Đã gửi thông báo Telegram cho khách." if notified else ""),
+            }
+        )
+
+    @app.post("/api/auth/users/{username}/reject")
+    async def auth_reject_user(username: str, request: Request) -> JSONResponse:
+        _require_admin(request)
+        ok, info = auth.reject_user(username)
+        if not ok:
+            return JSONResponse({"detail": str(info)}, status_code=400)
+        cid = str(info.get("telegram_chat_id") or "").strip() if isinstance(info, dict) else ""
+        if cid and state_service.telegram.has_token:
+            try:
+                await asyncio.to_thread(
+                    state_service.telegram.send_message,
+                    f"❌ Yêu cầu đăng ký tài khoản <b>{info['username']}</b> trên Trading Desk 24/7 đã không được phê duyệt.",
+                    cid,
+                    "HTML",
+                    False,
+                    None,
+                    False,
+                )
+            except Exception:
+                pass
+        return JSONResponse(
+            {
+                "ok": True,
+                "users": auth.list_users(),
+                "message": f"Đã từ chối yêu cầu đăng ký '{username}'.",
+            }
         )
 
     @app.patch("/api/auth/users/{username}")
@@ -307,6 +413,8 @@ def create_app(
             role=body.role,
             active=body.active,
             note=body.note,
+            telegram_chat_id=body.telegram_chat_id,
+            telegram_enabled=body.telegram_enabled,
         )
         if not ok:
             return JSONResponse({"detail": str(info)}, status_code=400)

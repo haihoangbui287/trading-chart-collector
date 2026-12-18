@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261218c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218d" />
 </head>
 <body>
   <header class="topbar">
@@ -671,9 +671,13 @@
             <span>Ghi chú (tên người dùng)</span>
             <input type="text" id="u-note" maxlength="120" placeholder="vd: Bạn cùng nhóm, Đối tác..." />
           </label>
+          <label style="grid-column: 1 / -1;">
+            <span>Telegram Chat ID (tùy chọn — để nhận thông báo lệnh &amp; bản tin AI qua Telegram)</span>
+            <input type="text" id="u-tg-id" maxlength="32" placeholder="vd: 123456789 (khách nhắn /id cho bot để lấy mã)" />
+          </label>
         </div>
         <div class="user-create-foot">
-          <span class="muted-hint"><strong>Chỉ xem:</strong> xem bảng giá, đồ thị, lệnh mở &amp; phân tích AI — không được sửa lệnh hay tắt bot.</span>
+          <span class="muted-hint"><strong>Chỉ xem:</strong> xem bảng giá, đồ thị, lệnh mở, phân tích AI &amp; nhận tin Telegram — không sửa lệnh hay tắt bot.</span>
           <button type="submit" class="btn btn-primary btn-sm" id="btn-submit-create-user">+ Tạo tài khoản</button>
         </div>
       </form>
@@ -689,13 +693,14 @@
             <tr>
               <th>Tài khoản</th>
               <th>Quyền</th>
+              <th>Telegram</th>
               <th>Ghi chú</th>
               <th>Trạng thái</th>
               <th class="num">Thao tác</th>
             </tr>
           </thead>
           <tbody id="users-tbody">
-            <tr><td colspan="5" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>
+            <tr><td colspan="6" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>
           </tbody>
         </table>
       </div>
@@ -786,6 +791,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261218c"></script>
+  <script src="/static/app.js?v=20261218d"></script>
 </body>
 </html>
