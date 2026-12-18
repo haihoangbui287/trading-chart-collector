@@ -53,6 +53,32 @@ def test_gemini_advisor_fallback_cache_and_redaction() -> None:
         assert mock_post.call_count == 2
 
 
+def test_gemini_advisor_strips_thought_parts_and_uses_thinking_priority() -> None:
+    advisor = GeminiAdvisor(api_key="AQ.TEST_KEY")
+    assert advisor.model_chain[0] == "gemini-3-flash-preview"
+    assert "gemini-3.8-flash" in advisor.model_chain
+    assert "gemini-3.5-flash-lite" in advisor.model_chain
+
+    resp_ok = MagicMock(status_code=200)
+    resp_ok.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"thought": True, "text": "internal chain of thought should stay hidden"},
+                        {"text": "**1. Nhịp thị trường:** Giữ kỷ luật quản trị rủi ro."},
+                    ]
+                }
+            }
+        ]
+    }
+    with patch("src.web.gemini_ai.requests.post", return_value=resp_ok):
+        res = advisor.generate("snapshot", cache_key="thought-test", force=True)
+        assert res["model"] == "gemini-3-flash-preview"
+        assert "internal chain of thought" not in res["text"]
+        assert "Nhịp thị trường" in res["text"]
+
+
 def test_gemini_advisor_error_never_leaks_key() -> None:
     advisor = GeminiAdvisor(api_key="AQ.SUPER_SECRET_XYZ", models=("m-fail",))
     resp_fail = MagicMock(status_code=500, text="Bad key AQ.SUPER_SECRET_XYZ")

@@ -19,10 +19,11 @@ logger = logging.getLogger(__name__)
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 DEFAULT_MODEL_CHAIN: tuple[str, ...] = (
+    "gemini-3-flash-preview",
+    "gemini-3.8-flash",
     "gemini-3.5-flash-lite",
     "gemini-flash-lite-latest",
     "gemini-3.1-flash-lite",
-    "gemini-flash-latest",
 )
 
 MARKET_SYSTEM_INSTRUCTION = (
@@ -77,7 +78,7 @@ class GeminiAdvisor:
         api_key: str | None = None,
         models: list[str] | tuple[str, ...] | None = None,
         timezone_name: str = "Asia/Bangkok",
-        timeout: float = 35.0,
+        timeout: float = 20.0,
         cache_ttl_sec: float = 180.0,
     ) -> None:
         self._explicit_key = api_key
@@ -193,7 +194,10 @@ class GeminiAdvisor:
         if not candidates:
             raise RuntimeError(f"Gemini không trả về nội dung ({model}).")
         parts = (candidates[0].get("content") or {}).get("parts") or []
-        text = "".join(str(p.get("text") or "") for p in parts).strip()
+        visible_parts = [str(p.get("text") or "") for p in parts if not p.get("thought") and p.get("text")]
+        if not visible_parts:
+            visible_parts = [str(p.get("text") or "") for p in parts if p.get("text")]
+        text = "".join(visible_parts).strip()
         if not text:
             raise RuntimeError(f"Phản hồi Gemini trống ({model}).")
         return text

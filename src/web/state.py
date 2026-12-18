@@ -1524,7 +1524,7 @@ class MarketStateService:
             prompt,
             cache_key="market",
             system_instruction=MARKET_SYSTEM_INSTRUCTION,
-            max_output_tokens=1300,
+            max_output_tokens=2400,
             force=force,
             cache_ttl_sec=180.0,
         )
@@ -1540,7 +1540,7 @@ class MarketStateService:
             prompt,
             cache_key=f"asset:{sym}",
             system_instruction=ASSET_SYSTEM_INSTRUCTION,
-            max_output_tokens=900,
+            max_output_tokens=1600,
             force=force,
             cache_ttl_sec=120.0,
         )
