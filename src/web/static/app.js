@@ -927,8 +927,16 @@ function renderJournalTab(evaluatedActive) {
   const openSubHtml = bankedInOpen > 0
     ? `<small class="perf-sub muted">Cả TP1 đang giữ: <span class="${clsSign(totalOpenPnl)}">${fmtSignedUsd(totalOpenPnl)}</span></small>`
     : `<small class="perf-sub muted">Chưa tính phần đã chốt</small>`;
+  const totalOrd = Number(p.total_orders || 0);
+  const openOrd = Number(p.open_orders || 0);
+  const pendingOrd = Number(p.pending_orders || 0);
+  const fullyClosedOrd = Math.max(0, totalOrd - openOrd - pendingOrd);
+  const tp1OpenCnt = Math.max(0, Number(p.closed_orders || 0) - fullyClosedOrd);
+  const ordSubTxt = tp1OpenCnt > 0
+    ? `Mở: ${openOrd} (${tp1OpenCnt} chốt TP1)${pendingOrd > 0 ? ` · Chờ: ${pendingOrd}` : ""}`
+    : `Mở: ${openOrd} · Chờ: ${pendingOrd}`;
   $("perf-summary").innerHTML = `
-    <div class="perf-tile"><span>Tổng lệnh / Đã đóng</span><strong class="mono">${p.total_orders || 0} / ${p.closed_orders || 0}</strong></div>
+    <div class="perf-tile"><span>Tổng lệnh / Đóng hẳn</span><strong class="mono">${totalOrd} / ${fullyClosedOrd}</strong><small class="perf-sub muted">${ordSubTxt}</small></div>
     <div class="perf-tile"><span>Win Rate</span><strong class="mono">${fmtNum(p.win_rate_pct, 1)}% (${p.wins || 0}W - ${p.losses || 0}L)</strong></div>
     <div class="perf-tile"><span>PnL đang chạy (Chưa chốt)</span><strong class="mono ${clsSign(unbankedFloatingPnl)}">${fmtSignedUsd(unbankedFloatingPnl)}</strong>${openSubHtml}</div>
     <div class="perf-tile"><span>Lãi / Lỗ ròng (Đã chốt + Mở)</span><strong class="mono ${clsSign(netRealized)}">${fmtSignedUsd(netRealized)}</strong><small class="perf-sub">Tổng ròng: <strong class="mono ${clsSign(totalCombined)}" style="display:inline;font-size:12px">${fmtSignedUsd(totalCombined)}</strong></small></div>
