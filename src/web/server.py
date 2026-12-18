@@ -67,6 +67,11 @@ class TelegramTestRequest(BaseModel):
     message: str | None = None
 
 
+class AiAnalyzeRequest(BaseModel):
+    symbol: str | None = Field(default=None, max_length=20)
+    force: bool = False
+
+
 class SettingsUpdateRequest(BaseModel):
     auto_execute: bool | None = None
     auto_signal_bot: bool | None = None
@@ -280,6 +285,44 @@ def create_app(
     @app.get("/api/gemini-prompt")
     def gemini_prompt() -> dict[str, str]:
         return {"prompt": state_service.build_gemini_prompt()}
+
+    @app.get("/api/ai/status")
+    def ai_status() -> dict[str, Any]:
+        return state_service.gemini.get_status()
+
+    @app.post("/api/ai/analyze")
+    async def ai_analyze(body: AiAnalyzeRequest | None = None) -> dict[str, Any]:
+        if not state_service.gemini.is_configured:
+            raise HTTPException(
+                status_code=400,
+                detail="Chưa cấu hình GEMINI_API_KEY trong file .env trên máy chủ.",
+            )
+        sym = (body.symbol.strip().upper() if body and body.symbol else None) or None
+        force = bool(body.force) if body else False
+        try:
+            if sym:
+                return await asyncio.to_thread(state_service.run_ai_asset_analysis, sym, force)
+            return await asyncio.to_thread(state_service.run_ai_market_analysis, force)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc).strip("'"))
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Lỗi gọi Gemini AI: {exc}")
+
+    @app.post("/api/ai/send-telegram")
+    async def ai_send_telegram() -> dict[str, Any]:
+        if not state_service.gemini.is_configured:
+            raise HTTPException(status_code=400, detail="Chưa cấu hình GEMINI_API_KEY trên máy chủ.")
+        if not state_service.telegram.is_configured:
+            raise HTTPException(status_code=400, detail="Chưa cấu hình Telegram Bot.")
+        try:
+            res = await asyncio.to_thread(
+                state_service.send_ai_briefing_to_telegram,
+                "BẢN TIN PHÂN TÍCH AI (THEO YÊU CẦU)",
+                False,
+            )
+            return {"ok": True, "message": f"Đã gửi bản tin AI ({res['model']}) sang Telegram.", **res}
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Không gửi được bản tin AI sang Telegram: {exc}")
 
     @app.get("/api/stream")
     async def sse_stream(request: Request) -> StreamingResponse:

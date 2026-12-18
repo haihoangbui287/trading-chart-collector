@@ -1291,6 +1291,7 @@ function renderDetailDrawer() {
     chgEl.textContent = "";
   }
   $("btn-quick-order").hidden = !summ;
+  if ($("btn-ai-asset")) $("btn-ai-asset").hidden = !summ;
 
   const stEl = $("drawer-state");
   if (tfData && tfData.market_state) {
@@ -1982,6 +1983,175 @@ $("btn-quick-order").addEventListener("click", () => {
   openAddOrderModal(state.assetDetail ? state.assetDetail.summary : null);
 });
 
+/* Gemini AI Live Analysis Modal */
+let lastAiRawText = "";
+
+function renderSimpleMarkdown(md) {
+  const safe = escapeHtml(md || "");
+  const lines = safe.split(/\r?\n/);
+  const out = [];
+  let inList = false;
+  const fmtInline = (s) =>
+    s
+      .replace(/`([^`\n]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^\n*]+?)\*\*/g, "<strong>$1</strong>");
+
+  for (const raw of lines) {
+    const ln = raw.trim();
+    if (!ln) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      continue;
+    }
+    const hMatch = ln.match(/^#{1,4}\s+(.+)$/);
+    if (hMatch) {
+      if (inList) {
+        out.push("</ul>");
+        inList = false;
+      }
+      out.push(`<h4>${fmtInline(hMatch[1])}</h4>`);
+      continue;
+    }
+    const liMatch = ln.match(/^(?:[\*\-•])\s+(.+)$/);
+    if (liMatch) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push(`<li>${fmtInline(liMatch[1])}</li>`);
+      continue;
+    }
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+    out.push(`<p>${fmtInline(ln)}</p>`);
+  }
+  if (inList) out.push("</ul>");
+  return out.join("") || '<div class="ai-placeholder">Không có nội dung phản hồi.</div>';
+}
+
+function populateAiScopeOptions(selectedSym = "") {
+  const sel = $("ai-scope-select");
+  if (!sel) return;
+  const summaries = (state.snapshot && state.snapshot.summaries) || [];
+  const opts = [`<option value="">Toàn thị trường (${summaries.length || 61} mã + lệnh mở)</option>`];
+  summaries.forEach((s) => {
+    opts.push(`<option value="${escapeHtml(s.symbol)}">${escapeHtml(s.symbol)} — ${escapeHtml(s.name)} (${s.weighted_score >= 0 ? "+" : ""}${Number(s.weighted_score || 0).toFixed(1)})</option>`);
+  });
+  sel.innerHTML = opts.join("");
+  sel.value = selectedSym && summaries.some((s) => s.symbol === selectedSym) ? selectedSym : "";
+}
+
+async function runWebAiAnalysis(symbol = "", force = false) {
+  const modal = $("ai-modal");
+  const outEl = $("ai-output");
+  const metaEl = $("ai-meta");
+  const titleEl = $("ai-modal-title");
+  const runBtn = $("btn-ai-run");
+  const forceBtn = $("btn-ai-force");
+  if (!modal || !outEl) return;
+
+  const sym = (symbol || "").trim().toUpperCase();
+  if (titleEl) {
+    titleEl.textContent = sym ? `✦ Gemini AI soi chuyên sâu: ${sym}` : "✦ Phân tích Gemini AI — Toàn thị trường";
+  }
+  outEl.innerHTML = `<div class="ai-loading"><span class="ai-spinner"></span><span>Gemini AI đang đọc dữ liệu live ${sym ? `mã ${escapeHtml(sym)}` : "61 mã & lệnh mở"}...</span></div>`;
+  if (metaEl) metaEl.textContent = "Đang gọi Gemini API (miễn phí)...";
+  if (runBtn) runBtn.disabled = true;
+  if (forceBtn) forceBtn.disabled = true;
+
+  try {
+    const res = await fetch("/api/ai/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol: sym || null, force: Boolean(force) }),
+    });
+    if (res.status === 401) {
+      window.location.replace("/login");
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      lastAiRawText = "";
+      outEl.innerHTML = `<div class="ai-placeholder" style="color: var(--bear);">⚠️ ${escapeHtml(data.detail || "Không gọi được Gemini AI.")}</div>`;
+      if (metaEl) metaEl.textContent = "Lỗi gọi Gemini AI · Kiểm tra hạn mức hoặc thử lại sau vài giây.";
+      return;
+    }
+    lastAiRawText = data.text || "";
+    outEl.innerHTML = renderSimpleMarkdown(lastAiRawText);
+    const cacheTag = data.cached ? " · từ cache (bấm Làm mới AI để gọi mới)" : " · vừa phân tích mới";
+    if (metaEl) {
+      metaEl.textContent = `Model: ${data.model || "gemini"} · Lúc ${data.generated_at || "--"} GMT+7 · Hôm nay: ${data.calls_today || 1} lượt${cacheTag}`;
+    }
+  } catch (_) {
+    lastAiRawText = "";
+    outEl.innerHTML = `<div class="ai-placeholder" style="color: var(--bear);">⚠️ Mất kết nối tới máy chủ khi gọi Gemini AI.</div>`;
+    if (metaEl) metaEl.textContent = "Lỗi mạng.";
+  } finally {
+    if (runBtn) runBtn.disabled = false;
+    if (forceBtn) forceBtn.disabled = false;
+  }
+}
+
+function openAiModal(symbol = "", autoRun = true) {
+  const modal = $("ai-modal");
+  if (!modal) return;
+  populateAiScopeOptions(symbol);
+  if (!modal.open) modal.showModal();
+  if (autoRun) {
+    runWebAiAnalysis($("ai-scope-select") ? $("ai-scope-select").value : symbol, false);
+  }
+}
+
+if ($("btn-ai-analyze")) {
+  $("btn-ai-analyze").addEventListener("click", () => openAiModal("", true));
+}
+if ($("btn-ai-asset")) {
+  $("btn-ai-asset").addEventListener("click", () => openAiModal(state.selectedSymbol || "", true));
+}
+if ($("btn-ai-run")) {
+  $("btn-ai-run").addEventListener("click", () => {
+    runWebAiAnalysis($("ai-scope-select") ? $("ai-scope-select").value : "", false);
+  });
+}
+if ($("btn-ai-force")) {
+  $("btn-ai-force").addEventListener("click", () => {
+    runWebAiAnalysis($("ai-scope-select") ? $("ai-scope-select").value : "", true);
+  });
+}
+if ($("btn-ai-copy")) {
+  $("btn-ai-copy").addEventListener("click", async () => {
+    if (!lastAiRawText) {
+      showToast("Chưa có kết quả AI để chép.");
+      return;
+    }
+    const ok = await copyTextToClipboard(lastAiRawText);
+    showToast(ok ? "Đã chép kết quả phân tích AI vào clipboard." : "Không chép được.");
+  });
+}
+if ($("btn-ai-send-tg")) {
+  $("btn-ai-send-tg").addEventListener("click", async () => {
+    const btn = $("btn-ai-send-tg");
+    btn.disabled = true;
+    try {
+      const res = await fetch("/api/ai/send-telegram", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      showToast(res.ok ? data.message || "Đã gửi bản tin AI sang Telegram." : data.detail || "Không gửi được sang Telegram.");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+if ($("btn-close-ai-modal")) {
+  $("btn-close-ai-modal").addEventListener("click", () => $("ai-modal").close());
+}
+if ($("btn-cancel-ai-modal")) {
+  $("btn-cancel-ai-modal").addEventListener("click", () => $("ai-modal").close());
+}
+
 $("btn-refresh").addEventListener("click", async () => {
   const btn = $("btn-refresh");
   btn.disabled = true;
@@ -2183,6 +2353,22 @@ $("btn-tg-summary").addEventListener("click", async () => {
   const data = await res.json().catch(() => ({}));
   showToast(res.ok ? data.message : data.detail || "Chưa cấu hình Telegram.");
 });
+
+if ($("btn-tg-ai")) {
+  $("btn-tg-ai").addEventListener("click", async () => {
+    const btn = $("btn-tg-ai");
+    btn.disabled = true;
+    btn.textContent = "Đang gọi AI...";
+    try {
+      const res = await fetch("/api/ai/send-telegram", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      showToast(res.ok ? data.message || "Đã gửi bản tin AI sang Telegram." : data.detail || "Lỗi gửi bản tin AI.");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "✦ Gửi AI ngay";
+    }
+  });
+}
 
 window.addEventListener("resize", () => {
   if (state.assetDetail && state.assetDetail.timeframes?.[state.selectedTf]) {

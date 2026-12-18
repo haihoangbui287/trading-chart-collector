@@ -62,6 +62,12 @@ from src.web.bot_strategy import (
     get_symbol_strategy_profile,
     scan_five_strategies,
 )
+from src.web.gemini_ai import (
+    ASSET_SYSTEM_INSTRUCTION,
+    GeminiAdvisor,
+    MARKET_SYSTEM_INSTRUCTION,
+    markdown_to_telegram_html,
+)
 from src.web.orders_store import OrdersStore
 
 logger = logging.getLogger(__name__)
@@ -249,12 +255,15 @@ class MarketStateService:
         self.errors: list[str] = []
 
         cooldown_min = float(os.getenv("TELEGRAM_ALERT_COOLDOWN_MIN", "30"))
+        self.gemini = GeminiAdvisor(timezone_name=self.config.timezone)
+        self._ai_briefing_sent_slots: set[str] = set()
         self.telegram = TelegramNotifier()
         self.dedup = AlertDeduplicator(cooldown_seconds=cooldown_min * 60.0)
         self.bot_poller = TelegramBotPoller(
             notifier=self.telegram,
             state_provider=self.get_bot_state,
             action_handler=self.handle_telegram_callback,
+            ai_handler=self.handle_telegram_ai_command,
         )
         self.last_telegram_alerts: list[dict[str, str]] = []
         self._strategy_alert_ts: dict[str, float] = {}
@@ -1162,6 +1171,7 @@ class MarketStateService:
         while not self._stop_event.is_set():
             try:
                 self.run_full_refresh()
+                self._maybe_send_scheduled_ai_briefing()
             except Exception as exc:
                 logger.error("Unhandled error in analysis loop: %s", exc)
             self._stop_event.wait(self.analysis_interval_sec)
@@ -1342,6 +1352,7 @@ class MarketStateService:
                     "last_error": self.bot_poller.last_error,
                     "recent_alerts": list(self.last_telegram_alerts[:5]),
                 },
+                "gemini": self.gemini.get_status(),
                 "sheet_sync": self.get_sheet_sync_status(),
                 "errors": list(self.errors),
             }
@@ -1445,3 +1456,176 @@ class MarketStateService:
             "Đánh giá lệnh đang mở có cần dời SL/chốt lời hay không, và chỉ ra tối đa 1-2 kèo R:R >= 2.0 (hoặc khuyến nghị đứng ngoài)."
         )
         return "\n".join(lines)
+
+    def build_asset_gemini_prompt(self, symbol: str) -> str:
+        """Build a focused single-asset technical + portfolio prompt for Gemini."""
+        sym = symbol.strip().upper()
+        detail = self.get_asset_detail(sym)
+        if not detail or not detail.get("summary"):
+            raise KeyError(f"Không tìm thấy dữ liệu cho mã {sym}")
+
+        snap = self.get_snapshot_payload()
+        s = detail["summary"]
+        sh = detail.get("short_summary") or {}
+        tfs = detail.get("timeframes") or {}
+        live_p = detail.get("live_price") or s.get("current_price")
+        market_state = snap.get("market_states", {}).get(sym, "")
+        prof = get_symbol_strategy_profile(sym, s.get("category", ""))
+
+        lines = [
+            f"Phân tích chuyên sâu mã {sym} ({s.get('name', sym)}) lúc {snap['price_updated_at_local'] or snap['updated_at_local']} GMT+7:",
+            f"- Trạng thái phiên: {market_state or 'N/A'} | Giá live: {live_p} {s.get('currency', 'USD')} | 1H: {s.get('change_1h_pct')}% | 1D: {s.get('change_1d_pct')}%",
+            f"- Hội tụ đa khung: {s.get('weighted_score', 0):+.1f} ({s.get('rating_5_tier', 'N/A')}) | Khung ngắn 15p-1H: {sh.get('short_weighted_score', 0):+.1f} ({sh.get('short_rating', 'N/A')})",
+            f"- Điểm thành phần: 1M={s.get('score_1m')} | 1W={s.get('score_1w')} | 1D={s.get('score_1d')} | 4H={s.get('score_4h')} | 1H={s.get('score_1h')}",
+            f"- RSI 4H={s.get('rsi_4h')} | RSI 1D={s.get('rsi_1d')} | EMA20(4H)={s.get('ema20_4h')} | VolR 1D={s.get('vol_ratio_1d')}x | DollarVol 1D=${s.get('dollar_vol_1d') or 0:,.0f}",
+            f"- Hỗ trợ gần: {s.get('support_near')} | Kháng cự gần: {s.get('resistance_near')} | Trigger 1H: {s.get('trigger_1h')}",
+            f"- Gợi ý Risk $100: SL {s.get('suggested_sl_pct')}% | Vốn ${s.get('suggested_position_usd')} | TP1={s.get('tp1_price')} | TP2={s.get('tp2_price')}",
+            f"- Chiến thuật tối ưu Backtest: Ưu tiên {', '.join(prof.get('preferred') or ())} | Chặn: {', '.join(prof.get('blocked') or ()) or 'Không'} | Ghi chú: {prof.get('note', '')}",
+        ]
+        if sh:
+            lines.append(
+                f"- Khung ngắn chi tiết: 15M={sh.get('score_15m')} (RSI {sh.get('rsi_15m')}), "
+                f"30M={sh.get('score_30m')}, 1H={sh.get('score_1h')} (RSI {sh.get('rsi_1h')}), "
+                f"S1/R1(1H)={sh.get('s1_1h')}/{sh.get('r1_1h')} | Tín hiệu: {sh.get('short_signal')}"
+            )
+        for tf_name in ("1D", "4H", "1H", "15M"):
+            tf_obj = tfs.get(tf_name)
+            if tf_obj:
+                lines.append(
+                    f"  · [{tf_name}] Close={tf_obj.get('close')} | EMA20={tf_obj.get('ema20')} | EMA50={tf_obj.get('ema50')} | "
+                    f"RSI14={tf_obj.get('rsi14')} | ADX={tf_obj.get('adx14')} | VolR={tf_obj.get('vol_ratio')} | Struct={tf_obj.get('structure')}"
+                )
+
+        sym_orders = [o for o in snap.get("active_orders", []) if str(o.get("symbol", "")).upper() == sym]
+        if sym_orders:
+            lines.append("\nLệnh đang mở / chờ khớp của mã này:")
+            for o in sym_orders:
+                lines.append(
+                    f"- #{o['row_num']} ({o['timeframe']}) {o['direction']} [{o['status']}]: "
+                    f"Entry={o['entry']} | SL={o['sl']} | TP1={o['tp1']} | TP2={o['tp2']} | "
+                    f"Live={o['live_price']} | PnL=${o.get('unrealized_pnl_usd') or 0:+.2f} ({o.get('unrealized_r') or 0:+.2f}R) | {o.get('alert')}"
+                )
+        else:
+            lines.append("\nHiện chưa có lệnh mở/chờ nào cho mã này.")
+
+        sent = snap.get("sentiment") or {}
+        heat = snap.get("portfolio_heat") or {}
+        lines.append(
+            f"\nBối cảnh chung: Điểm TB {len(snap.get('summaries', []))} mã={snap.get('avg_score', 0):+.1f} ({snap.get('overall_rating')}) | "
+            f"F&G={sent.get('fear_greed_value')} ({sent.get('fear_greed_label')}) | "
+            f"Portfolio Heat=${heat.get('open_risk_usd', 0):.0f}/${heat.get('max_risk_usd', 1000):.0f}."
+        )
+        return "\n".join(lines)
+
+    def run_ai_market_analysis(self, force: bool = False) -> dict[str, Any]:
+        """Run full-market Gemini AI analysis grounded on current live snapshot."""
+        prompt = self.build_gemini_prompt()
+        res = self.gemini.generate(
+            prompt,
+            cache_key="market",
+            system_instruction=MARKET_SYSTEM_INSTRUCTION,
+            max_output_tokens=1300,
+            force=force,
+            cache_ttl_sec=180.0,
+        )
+        res["scope"] = "market"
+        res["symbol"] = None
+        return res
+
+    def run_ai_asset_analysis(self, symbol: str, force: bool = False) -> dict[str, Any]:
+        """Run single-asset Gemini AI analysis grounded on current live snapshot."""
+        sym = symbol.strip().upper()
+        prompt = self.build_asset_gemini_prompt(sym)
+        res = self.gemini.generate(
+            prompt,
+            cache_key=f"asset:{sym}",
+            system_instruction=ASSET_SYSTEM_INSTRUCTION,
+            max_output_tokens=900,
+            force=force,
+            cache_ttl_sec=120.0,
+        )
+        res["scope"] = "asset"
+        res["symbol"] = sym
+        return res
+
+    def handle_telegram_ai_command(self, symbol: str | None = None) -> str:
+        """Handle Telegram `/ai` and `/ai <SYMBOL>` commands cleanly."""
+        if not self.gemini.is_configured:
+            return "⚠️ Chưa cấu hình <code>GEMINI_API_KEY</code> trên máy chủ."
+        try:
+            if symbol:
+                sym = symbol.strip().upper()
+                res = self.run_ai_asset_analysis(sym, force=False)
+                header = f"🤖 <b>GEMINI AI SOI MÃ {html.escape(sym)}</b> ({html.escape(res['generated_at'])} GMT+7)"
+            else:
+                res = self.run_ai_market_analysis(force=False)
+                header = f"🤖 <b>BẢN TIN PHÂN TÍCH AI TOÀN THỊ TRƯỜNG</b> ({html.escape(res['generated_at'])} GMT+7)"
+            body = markdown_to_telegram_html(res["text"])
+            cache_tag = " · cache" if res.get("cached") else ""
+            footer = f"\n\n<i>Model: {html.escape(res['model'])}{cache_tag} · Hôm nay: {res['calls_today']} lượt</i>"
+            return f"{header}\n\n{body}{footer}"
+        except KeyError as exc:
+            return f"⚠️ {html.escape(str(exc).strip(chr(39)))}"
+        except Exception as exc:
+            logger.warning("Telegram /ai command failed: %s", exc)
+            return f"⚠️ Không gọi được Gemini AI lúc này: <code>{html.escape(str(exc)[:220])}</code>"
+
+    def send_ai_briefing_to_telegram(
+        self,
+        title: str = "BẢN TIN PHÂN TÍCH AI",
+        force: bool = True,
+    ) -> dict[str, Any]:
+        """Generate AI market briefing and push to Telegram."""
+        if not self.telegram.is_configured:
+            raise ValueError("Chưa cấu hình TELEGRAM_BOT_TOKEN và TELEGRAM_CHAT_ID.")
+        res = self.run_ai_market_analysis(force=force)
+        body = markdown_to_telegram_html(res["text"])
+        msg = (
+            f"🤖 <b>{html.escape(title)}</b> ({html.escape(res['generated_at'])} GMT+7)\n\n"
+            f"{body}\n\n"
+            f"<i>Model: {html.escape(res['model'])} · Hôm nay: {res['calls_today']} lượt · Gõ /ai [MÃ] để soi riêng từng mã</i>"
+        )
+        self.telegram.send_message(msg)
+        return res
+
+    def _maybe_send_scheduled_ai_briefing(self, now_dt: datetime | None = None) -> bool:
+        """Send automatic morning (08:00) and evening (20:30) GMT+7 AI briefings via Telegram."""
+        if not self.gemini.is_configured or not self.telegram.is_configured:
+            return False
+        if not self.summaries:
+            return False
+
+        raw_sched = os.getenv("AI_BRIEFING_SCHEDULE", "08:00,20:30").strip()
+        if not raw_sched or raw_sched.lower() in {"off", "none", "false", "0"}:
+            return False
+
+        now = now_dt or datetime.now(ZoneInfo(self.config.timezone))
+        today_str = now.strftime("%Y-%m-%d")
+        now_mins = now.hour * 60 + now.minute
+
+        # Prune old day keys to keep set tiny
+        self._ai_briefing_sent_slots = {k for k in self._ai_briefing_sent_slots if k.startswith(today_str)}
+
+        for token in raw_sched.split(","):
+            slot = token.strip()
+            if ":" not in slot:
+                continue
+            try:
+                hh_s, mm_s = slot.split(":", 1)
+                slot_mins = int(hh_s) * 60 + int(mm_s)
+            except ValueError:
+                continue
+            slot_key = f"{today_str} {slot}"
+            # Fire once within [slot, slot + 15 min]
+            if slot_mins <= now_mins <= slot_mins + 15 and slot_key not in self._ai_briefing_sent_slots:
+                self._ai_briefing_sent_slots.add(slot_key)
+                label = "BẢN TIN AI SÁNG" if int(hh_s) < 12 else "BẢN TIN AI TỐI"
+                try:
+                    self.send_ai_briefing_to_telegram(title=f"{label} ({slot})", force=True)
+                    logger.info("Sent scheduled Telegram AI briefing for slot %s", slot_key)
+                    return True
+                except Exception as exc:
+                    logger.warning("Scheduled AI briefing (%s) failed: %s", slot_key, exc)
+                    self._ai_briefing_sent_slots.discard(slot_key)
+                    return False
+        return False

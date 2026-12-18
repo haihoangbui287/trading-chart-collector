@@ -623,6 +623,12 @@ class TelegramNotifier:
             payload["reply_markup"] = reply_markup
         return self._call("sendMessage", payload)
 
+    def send_chat_action(self, chat_id: str | None = None, action: str = "typing") -> dict[str, Any]:
+        target_chat = (chat_id or self.chat_id).strip()
+        if not target_chat:
+            return {"ok": False}
+        return self._call("sendChatAction", {"chat_id": target_chat, "action": action}, timeout=5.0)
+
     def answer_callback_query(
         self,
         callback_query_id: str,
@@ -663,10 +669,12 @@ class TelegramBotPoller:
         state_provider: Callable[[], dict[str, Any]],
         allowed_chat_ids: set[str] | None = None,
         action_handler: Callable[[str], dict[str, Any]] | None = None,
+        ai_handler: Callable[[str | None], str] | None = None,
     ) -> None:
         self.notifier = notifier
         self.state_provider = state_provider
         self.action_handler = action_handler
+        self.ai_handler = ai_handler
         raw_allowed = os.getenv("TELEGRAM_ALLOWED_CHAT_IDS", "").strip()
         parsed_allowed = {c.strip() for c in raw_allowed.split(",") if c.strip()}
         if notifier.chat_id:
@@ -715,15 +723,21 @@ class TelegramBotPoller:
             return (
                 "🤖 <b>Trợ lý Trading Desk 24/7</b>\n\n"
                 "Các lệnh hỗ trợ:\n"
-                f"• <code>/tomtat</code> — Bảng điểm hội tụ {len(summaries) or 40} mã + Vĩ mô\n"
-                "• <code>/chienluoc</code> — Kèo chủ đạo, 5 phương thức, Risk $100/$50 &amp; Spot DCA\n"
-                "• <code>/hieusuat</code> — Bảng xếp hạng Win Rate 5 cách thức giao dịch\n"
+                "• <code>/ai</code> — Gemini AI phân tích toàn thị trường &amp; rà soát lệnh đang mở\n"
+                "• <code>/ai ANT</code> (hoặc BTC, NVDA, XAU...) — Gemini AI soi chuyên sâu 1 mã\n"
+                f"• <code>/tomtat</code> — Bảng điểm hội tụ {len(summaries) or 61} mã + Vĩ mô\n"
+                "• <code>/chienluoc</code> — Kèo chủ đạo, 7 phương thức, Risk $100/$50 &amp; Spot DCA\n"
+                "• <code>/hieusuat</code> — Bảng xếp hạng PnL &amp; Win Rate 7 phương thức\n"
                 "• <code>/tongket</code> — Tổng kết 2026 &amp; Triển vọng chiến lược 2027\n"
-                "• <code>/gia ANT</code> (hoặc BTC, NVDA, TSM, BRK.B, FPT...) — Chi tiết 1 mã\n"
+                "• <code>/gia ANT</code> (hoặc BTC, NVDA, TSM, XAU, FPT...) — Chi tiết kỹ thuật 1 mã\n"
                 "• <code>/khungngan</code> — Tín hiệu khung 15M-30M-1H\n"
                 "• <code>/lenh</code> — Theo dõi lệnh đang mở, PnL &amp; Portfolio Heat\n"
                 "• <code>/id</code> — Xem Chat ID hiện tại"
             )
+        if cmd in {"/ai", "/gemini", "/phantich"}:
+            if self.ai_handler is None:
+                return "⚠️ Tính năng phân tích Gemini AI chưa được kết nối."
+            return self.ai_handler(arg or None)
         if cmd in {"/tomtat", "/summary"}:
             if not summaries:
                 return "⏳ Hệ thống đang thu thập dữ liệu lần đầu, vui lòng thử lại sau vài giây."
@@ -884,6 +898,11 @@ class TelegramBotPoller:
                         logger.info("Ignored Telegram command from unauthorized chat_id=%s", chat_id)
                         continue
                     if text.startswith("/"):
+                        if text.lower().split()[0].split("@")[0] in {"/ai", "/gemini", "/phantich"}:
+                            try:
+                                self.notifier.send_chat_action(chat_id=chat_id, action="typing")
+                            except Exception:
+                                pass
                         reply = self.handle_command(text)
                         if reply:
                             self.notifier.send_message(reply, chat_id=chat_id)

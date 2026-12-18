@@ -1613,6 +1613,127 @@ body {
   background: #f6465d;
 }
 
+/* Gemini AI Live Analysis Button & Modal */
+.btn-ai {
+  background: linear-gradient(135deg, rgba(240, 185, 11, 0.18), rgba(56, 189, 248, 0.16));
+  color: #fcd535;
+  border: 1px solid rgba(240, 185, 11, 0.45);
+  font-weight: 600;
+}
+
+.btn-ai:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(240, 185, 11, 0.28), rgba(56, 189, 248, 0.24));
+  border-color: #fcd535;
+  color: #fff3b0;
+}
+
+.modal-ai {
+  width: min(780px, 95vw);
+  max-width: 780px;
+}
+
+.ai-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ai-select {
+  flex: 1 1 220px;
+  min-width: 180px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line-strong);
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.ai-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: var(--canvas);
+  border: 1px solid var(--line-soft);
+  margin-bottom: 10px;
+}
+
+.ai-output {
+  max-height: 55vh;
+  overflow-y: auto;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--canvas);
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.62;
+}
+
+.ai-output h4 {
+  margin: 12px 0 6px;
+  font-size: 14px;
+  color: #fcd535;
+}
+
+.ai-output h4:first-child {
+  margin-top: 0;
+}
+
+.ai-output p {
+  margin: 0 0 8px;
+}
+
+.ai-output ul {
+  margin: 4px 0 10px 18px;
+  padding: 0;
+}
+
+.ai-output li {
+  margin-bottom: 5px;
+}
+
+.ai-output code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #7dd3fc;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+}
+
+.ai-placeholder {
+  color: var(--muted);
+  text-align: center;
+  padding: 24px 12px;
+}
+
+.ai-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 30px 12px;
+  color: #fcd535;
+  font-weight: 500;
+}
+
+.ai-spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid rgba(252, 213, 53, 0.25);
+  border-top-color: #fcd535;
+  animation: aiSpin 0.8s linear infinite;
+}
+
+@keyframes aiSpin {
+  to { transform: rotate(360deg); }
+}
+
 @media (max-width: 640px) {
   .topbar,
   .workspace {

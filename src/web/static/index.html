@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261217h" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218b" />
 </head>
 <body>
   <header class="topbar">
@@ -43,6 +43,7 @@
     </div>
 
     <div class="top-actions">
+      <button type="button" class="btn btn-ai btn-sm" id="btn-ai-analyze" title="Gọi Gemini AI phân tích trực tiếp thị trường &amp; lệnh đang mở">✦ Phân tích AI</button>
       <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-prompt">Chép prompt Gemini</button>
       <button type="button" class="btn btn-primary btn-sm" id="btn-refresh">Làm mới đồ thị</button>
       <div class="acct-group" id="auth-actions" hidden>
@@ -184,6 +185,7 @@
               <span class="mono drawer-chg" id="drawer-chg"></span>
             </div>
             <div class="drawer-controls">
+              <button type="button" class="btn btn-ai btn-sm" id="btn-ai-asset" hidden>✦ AI soi mã này</button>
               <button type="button" class="btn btn-secondary btn-sm" id="btn-quick-order" hidden>Đặt lệnh mã này</button>
               <div class="tf-switcher" id="tf-switcher" role="group" aria-label="Chọn khung thời gian">
                 <button type="button" class="tf-btn" data-tf="15M">15M</button>
@@ -516,12 +518,13 @@
           <h2>Bot cảnh báo Telegram</h2>
           <span class="badge" id="tg-badge">Chưa cấu hình</span>
         </div>
-          <p class="rail-desc" id="tg-desc">
-          Cấu hình <code>TELEGRAM_BOT_TOKEN</code> và <code>TELEGRAM_CHAT_ID</code> trong file <code>.env</code> để nhận cảnh báo sát SL/TP tức thời và tra cứu bằng lệnh <code>/tomtat</code>, <code>/chienluoc</code>, <code>/gia ANT</code>, <code>/lenh</code>.
+        <p class="rail-desc" id="tg-desc">
+          Cảnh báo SL/TP tức thời, bản tin Gemini AI tự động <strong>08:00 &amp; 20:30</strong>, và tra cứu qua <code>/ai</code>, <code>/ai ANT</code>, <code>/tomtat</code>, <code>/chienluoc</code>, <code>/gia ANT</code>, <code>/lenh</code>.
         </p>
         <div class="rail-actions">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-tg-test">Gửi thử Telegram</button>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-tg-summary">Gửi báo cáo ngay</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-tg-summary">Gửi báo cáo</button>
+          <button type="button" class="btn btn-ai btn-sm" id="btn-tg-ai">✦ Gửi AI ngay</button>
         </div>
         <div class="tg-alerts-log" id="tg-alerts-log"></div>
       </section>
@@ -666,6 +669,32 @@
     </form>
   </dialog>
 
+  <!-- GEMINI AI LIVE ANALYSIS MODAL -->
+  <dialog class="modal modal-ai" id="ai-modal">
+    <div class="modal-form">
+      <div class="modal-head">
+        <h3 id="ai-modal-title">✦ Phân tích Gemini AI trực tiếp</h3>
+        <button type="button" class="icon-btn" id="btn-close-ai-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="ai-toolbar">
+        <select id="ai-scope-select" class="ai-select" aria-label="Chọn phạm vi phân tích AI">
+          <option value="">Toàn thị trường (61 mã + lệnh mở)</option>
+        </select>
+        <button type="button" class="btn btn-ai btn-sm" id="btn-ai-run">Phân tích ngay</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-ai-force" title="Bỏ qua bộ nhớ đệm 3 phút và gọi lại AI">Làm mới AI</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-ai-send-tg" title="Gửi bản tin AI sang Telegram">Gửi Telegram</button>
+      </div>
+      <div class="ai-meta mono" id="ai-meta">Sẵn sàng · Lịch tự động Telegram: 08:00 &amp; 20:30 GMT+7</div>
+      <div class="ai-output" id="ai-output">
+        <div class="ai-placeholder">Bấm <strong>Phân tích ngay</strong> để Gemini đọc dữ liệu live 61 mã, các lệnh đang mở và đưa ra khuyến nghị hành động.</div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-ai-copy">Chép kết quả</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-cancel-ai-modal">Đóng</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- PROMPT PREVIEW FALLBACK MODAL -->
   <dialog class="modal" id="prompt-modal">
     <div class="modal-form">
@@ -688,6 +717,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261218a"></script>
+  <script src="/static/app.js?v=20261218b"></script>
 </body>
 </html>
