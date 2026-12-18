@@ -2383,6 +2383,8 @@ async function checkAuthStatus() {
     const data = await res.json();
     state.authEnabled = Boolean(data.enabled);
     state.authUsername = data.username || null;
+    state.authRole = data.role || "admin";
+    state.authIsPrimary = Boolean(data.is_primary);
     if (state.authEnabled && !data.authenticated) {
       window.location.replace("/login");
       return;
@@ -2391,10 +2393,228 @@ async function checkAuthStatus() {
     if (authBox) {
       authBox.hidden = !state.authEnabled;
     }
+    const isAdmin = !state.authEnabled || state.authRole === "admin";
+    if ($("btn-manage-users")) {
+      $("btn-manage-users").hidden = !(state.authEnabled && isAdmin);
+    }
+    if ($("auth-role-badge")) {
+      $("auth-role-badge").hidden = !(state.authEnabled && !isAdmin);
+      if (!isAdmin && state.authUsername) {
+        $("auth-role-badge").textContent = `${state.authUsername} · Chỉ xem`;
+      }
+    }
+    applyRolePermissions(isAdmin);
     if ($("p-username") && state.authUsername) {
       $("p-username").value = state.authUsername;
+      $("p-username").readOnly = state.authEnabled && !state.authIsPrimary;
     }
   } catch (_) {}
+}
+
+function applyRolePermissions(isAdmin) {
+  ["btn-open-add", "btn-open-add-2", "btn-quick-order", "btn-refresh", "btn-tg-test", "btn-tg-summary", "btn-tg-ai", "btn-ai-send-tg"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    if (!isAdmin) {
+      el.disabled = true;
+      el.title = "Tài khoản Chỉ xem không có quyền chỉnh sửa";
+    }
+  });
+  ["chk-auto-execute", "chk-auto-soft-sl", "chk-auto-trail", "chk-auto-five-strategies", "chk-auto-signal", "chk-auto-short"].forEach((id) => {
+    const el = $(id);
+    if (el && !isAdmin) el.disabled = true;
+  });
+}
+
+/* Admin User Management Modal */
+let lastCreatedCredText = "";
+
+function generateRandomPassword(len = 10) {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789@#";
+  let out = "";
+  const buf = new Uint32Array(len);
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(buf);
+    for (let i = 0; i < len; i++) out += chars[buf[i] % chars.length];
+  } else {
+    for (let i = 0; i < len; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+function renderUsersTable(users) {
+  const tb = $("users-tbody");
+  if (!tb) return;
+  if (!users || !users.length) {
+    tb.innerHTML = '<tr><td colspan="5" class="empty-cell">Chưa có tài khoản nào.</td></tr>';
+    return;
+  }
+  tb.innerHTML = users
+    .map((u) => {
+      const roleBadge = u.is_primary
+        ? '<span class="badge badge-bull">Admin chính</span>'
+        : u.role === "admin"
+        ? '<span class="badge badge-bull">Quản trị</span>'
+        : '<span class="badge badge-neutral">Chỉ xem</span>';
+      const statusBadge = u.active
+        ? '<span class="badge badge-bull">Hoạt động</span>'
+        : '<span class="badge badge-bear">Đã khóa</span>';
+      const uEsc = escapeHtml(u.username);
+      const actions = u.is_primary
+        ? '<span class="muted-hint">Bảo vệ</span>'
+        : `<div class="user-actions">
+            <button type="button" class="btn btn-secondary btn-xs" data-uact="role" data-user="${uEsc}" data-role="${u.role === "admin" ? "viewer" : "admin"}">${u.role === "admin" ? "Hạ Chỉ xem" : "Lên Admin"}</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-uact="toggle" data-user="${uEsc}" data-active="${u.active ? "0" : "1"}">${u.active ? "Khóa" : "Mở khóa"}</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-uact="resetpwd" data-user="${uEsc}">Đặt lại MK</button>
+            <button type="button" class="btn btn-danger btn-xs" data-uact="delete" data-user="${uEsc}">Xóa</button>
+          </div>`;
+      return `<tr>
+        <td><strong>${uEsc}</strong></td>
+        <td>${roleBadge}</td>
+        <td>${escapeHtml(u.note || "—")}</td>
+        <td>${statusBadge}</td>
+        <td class="num">${actions}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+async function loadUsersList() {
+  const tb = $("users-tbody");
+  if (tb) tb.innerHTML = '<tr><td colspan="5" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>';
+  try {
+    const res = await fetch("/api/auth/users");
+    if (res.status === 401) {
+      window.location.replace("/login");
+      return;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Không tải được danh sách tài khoản.");
+      return;
+    }
+    renderUsersTable(data.users || []);
+  } catch (_) {
+    showToast("Lỗi kết nối khi tải danh sách tài khoản.");
+  }
+}
+
+if ($("btn-manage-users")) {
+  $("btn-manage-users").addEventListener("click", () => {
+    const form = $("create-user-form");
+    if (form) form.reset();
+    if ($("user-created-banner")) $("user-created-banner").hidden = true;
+    $("users-modal").showModal();
+    loadUsersList();
+  });
+}
+if ($("btn-close-users-modal")) {
+  $("btn-close-users-modal").addEventListener("click", () => $("users-modal").close());
+}
+if ($("btn-cancel-users-modal")) {
+  $("btn-cancel-users-modal").addEventListener("click", () => $("users-modal").close());
+}
+if ($("btn-gen-pwd")) {
+  $("btn-gen-pwd").addEventListener("click", () => {
+    if ($("u-password")) $("u-password").value = generateRandomPassword(10);
+  });
+}
+if ($("btn-copy-user-cred")) {
+  $("btn-copy-user-cred").addEventListener("click", async () => {
+    if (!lastCreatedCredText) return;
+    const ok = await copyTextToClipboard(lastCreatedCredText);
+    showToast(ok ? "Đã chép link + tài khoản + mật khẩu để gửi khách." : "Không tự động chép được.");
+  });
+}
+if ($("create-user-form")) {
+  $("create-user-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const username = ($("u-username").value || "").trim();
+    const password = $("u-password").value || "";
+    const role = $("u-role").value || "viewer";
+    const note = ($("u-note").value || "").trim();
+    const btn = $("btn-submit-create-user");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/auth/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password, role, note }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || "Không tạo được tài khoản.");
+        return;
+      }
+      const roleTxt = role === "admin" ? "Quản trị (Admin)" : "Chỉ xem (Viewer)";
+      lastCreatedCredText = `Trading Desk 24/7: ${window.location.origin}/\nTài khoản: ${username}\nMật khẩu: ${password}\nQuyền: ${roleTxt}`;
+      if ($("user-created-text") && $("user-created-banner")) {
+        $("user-created-text").textContent = `Đã tạo '${username}' (${roleTxt}) · Mật khẩu: ${password}`;
+        $("user-created-banner").hidden = false;
+      }
+      renderUsersTable(data.users || []);
+      $("create-user-form").reset();
+      showToast(`Đã tạo tài khoản '${username}' thành công.`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+if ($("users-tbody")) {
+  $("users-tbody").addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("button[data-uact]");
+    if (!btn) return;
+    const act = btn.dataset.uact;
+    const uname = btn.dataset.user;
+    if (!uname) return;
+    if (act === "delete") {
+      if (!window.confirm(`Xác nhận xóa vĩnh viễn tài khoản '${uname}'? Người này sẽ bị đăng xuất ngay lập tức.`)) return;
+      const res = await fetch(`/api/auth/users/${encodeURIComponent(uname)}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.detail || "Không xóa được tài khoản.");
+        return;
+      }
+      renderUsersTable(data.users || []);
+      showToast(data.message || `Đã xóa tài khoản '${uname}'.`);
+      return;
+    }
+    let body = null;
+    if (act === "role") {
+      body = { role: btn.dataset.role };
+    } else if (act === "toggle") {
+      body = { active: btn.dataset.active === "1" };
+    } else if (act === "resetpwd") {
+      const suggested = generateRandomPassword(10);
+      const newPwd = window.prompt(`Nhập mật khẩu mới cho '${uname}' (tối thiểu 6 ký tự):`, suggested);
+      if (!newPwd) return;
+      if (newPwd.length < 6) {
+        showToast("Mật khẩu mới phải có ít nhất 6 ký tự.");
+        return;
+      }
+      body = { password: newPwd };
+    }
+    if (!body) return;
+    const res = await fetch(`/api/auth/users/${encodeURIComponent(uname)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Không cập nhật được tài khoản.");
+      return;
+    }
+    renderUsersTable(data.users || []);
+    if (act === "resetpwd" && body.password) {
+      lastCreatedCredText = `Trading Desk 24/7: ${window.location.origin}/\nTài khoản: ${uname}\nMật khẩu mới: ${body.password}`;
+      if ($("user-created-text") && $("user-created-banner")) {
+        $("user-created-text").textContent = `Đã đặt lại mật khẩu cho '${uname}': ${body.password}`;
+        $("user-created-banner").hidden = false;
+      }
+    }
+    showToast(`Đã cập nhật tài khoản '${uname}'.`);
+  });
 }
 
 if ($("btn-logout")) {

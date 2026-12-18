@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261218b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218c" />
 </head>
 <body>
   <header class="topbar">
@@ -47,6 +47,8 @@
       <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-prompt">Chép prompt Gemini</button>
       <button type="button" class="btn btn-primary btn-sm" id="btn-refresh">Làm mới đồ thị</button>
       <div class="acct-group" id="auth-actions" hidden>
+        <span class="badge badge-neutral" id="auth-role-badge" hidden>Chỉ xem</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-manage-users" title="Tạo &amp; quản lý tài khoản cấp quyền truy cập" hidden>+ Tạo tài khoản</button>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-change-pwd" title="Đổi mật khẩu đăng nhập">Mật khẩu</button>
         <button type="button" class="btn btn-danger btn-sm" id="btn-logout" title="Đăng xuất phiên làm việc">Đăng xuất</button>
       </div>
@@ -637,6 +639,73 @@
     </form>
   </dialog>
 
+  <!-- USER MANAGEMENT MODAL (ADMIN ONLY) -->
+  <dialog class="modal modal-ai" id="users-modal">
+    <div class="modal-form">
+      <div class="modal-head">
+        <h3>Quản lý &amp; Cấp quyền tài khoản</h3>
+        <button type="button" class="icon-btn" id="btn-close-users-modal" aria-label="Đóng">✕</button>
+      </div>
+
+      <form id="create-user-form" class="user-create-box">
+        <div class="form-grid">
+          <label>
+            <span>Tên đăng nhập mới</span>
+            <input type="text" id="u-username" required minlength="2" maxlength="40" placeholder="vd: khach01, anhnam..." autocomplete="off" />
+          </label>
+          <label>
+            <span>Mật khẩu (tối thiểu 6 ký tự)</span>
+            <div class="pwd-gen-row">
+              <input type="text" id="u-password" required minlength="6" maxlength="100" placeholder="Nhập hoặc bấm Tạo ngẫu nhiên" autocomplete="new-password" />
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-gen-pwd" title="Sinh mật khẩu ngẫu nhiên">Ngẫu nhiên</button>
+            </div>
+          </label>
+          <label>
+            <span>Quyền truy cập</span>
+            <select id="u-role">
+              <option value="viewer" selected>Chỉ xem (Viewer — Khuyên dùng)</option>
+              <option value="admin">Quản trị (Admin — Toàn quyền)</option>
+            </select>
+          </label>
+          <label>
+            <span>Ghi chú (tên người dùng)</span>
+            <input type="text" id="u-note" maxlength="120" placeholder="vd: Bạn cùng nhóm, Đối tác..." />
+          </label>
+        </div>
+        <div class="user-create-foot">
+          <span class="muted-hint"><strong>Chỉ xem:</strong> xem bảng giá, đồ thị, lệnh mở &amp; phân tích AI — không được sửa lệnh hay tắt bot.</span>
+          <button type="submit" class="btn btn-primary btn-sm" id="btn-submit-create-user">+ Tạo tài khoản</button>
+        </div>
+      </form>
+
+      <div class="user-created-banner" id="user-created-banner" hidden>
+        <div id="user-created-text" class="mono"></div>
+        <button type="button" class="btn btn-ai btn-sm" id="btn-copy-user-cred">Chép thông tin gửi khách</button>
+      </div>
+
+      <div class="users-list-wrap">
+        <table class="ledger-table">
+          <thead>
+            <tr>
+              <th>Tài khoản</th>
+              <th>Quyền</th>
+              <th>Ghi chú</th>
+              <th>Trạng thái</th>
+              <th class="num">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody id="users-tbody">
+            <tr><td colspan="5" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-users-modal">Đóng</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- CHANGE PASSWORD MODAL -->
   <dialog class="modal" id="password-modal">
     <form method="dialog" id="password-form" class="modal-form">
@@ -717,6 +786,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261218b"></script>
+  <script src="/static/app.js?v=20261218c"></script>
 </body>
 </html>

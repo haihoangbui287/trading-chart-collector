@@ -95,12 +95,32 @@ class ChangePasswordRequest(BaseModel):
     new_username: str | None = Field(default=None, min_length=2, max_length=40)
 
 
+class CreateUserRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=40)
+    password: str = Field(..., min_length=6, max_length=200)
+    role: str = Field(default="viewer")
+    note: str = Field(default="", max_length=120)
+
+
+class UpdateUserRequest(BaseModel):
+    password: str | None = Field(default=None, min_length=6, max_length=200)
+    role: str | None = None
+    active: bool | None = None
+    note: str | None = Field(default=None, max_length=120)
+
+
 _PUBLIC_EXACT_PATHS = frozenset({
     "/login",
     "/api/auth/login",
     "/api/auth/logout",
     "/api/auth/status",
     "/api/health",
+})
+
+_VIEWER_ALLOWED_WRITE_PATHS = frozenset({
+    "/api/auth/logout",
+    "/api/auth/change-password",
+    "/api/ai/analyze",
 })
 
 
@@ -136,17 +156,30 @@ def create_app(
     async def auth_gate_middleware(request: Request, call_next):
         if not auth.is_enabled:
             request.state.auth_user = auth.username
+            request.state.auth_role = "admin"
+            request.state.auth_is_primary = True
             return await call_next(request)
 
         token = request.cookies.get(SESSION_COOKIE_NAME)
-        user = auth.verify_session_token(token)
-        request.state.auth_user = user
+        session = auth.verify_session(token)
+        request.state.auth_user = session["username"] if session else None
+        request.state.auth_role = session["role"] if session else None
+        request.state.auth_is_primary = bool(session.get("is_primary", False)) if session else False
 
         path = request.url.path
         if path in _PUBLIC_EXACT_PATHS:
             return await call_next(request)
 
-        if user:
+        if session:
+            if (
+                session["role"] != "admin"
+                and request.method in {"POST", "PUT", "PATCH", "DELETE"}
+                and path not in _VIEWER_ALLOWED_WRITE_PATHS
+            ):
+                return JSONResponse(
+                    {"detail": "Tài khoản chỉ có quyền xem (Viewer), không được chỉnh sửa lệnh hoặc cấu hình bot."},
+                    status_code=403,
+                )
             return await call_next(request)
 
         if path.startswith("/api/") or path.startswith("/static/"):
@@ -172,10 +205,14 @@ def create_app(
     @app.get("/api/auth/status")
     def auth_status(request: Request) -> dict[str, Any]:
         user = getattr(request.state, "auth_user", None)
+        role = getattr(request.state, "auth_role", None)
+        is_primary = bool(getattr(request.state, "auth_is_primary", False))
         return {
             "enabled": auth.is_enabled,
             "authenticated": bool(user) if auth.is_enabled else True,
             "username": user if (user or not auth.is_enabled) else None,
+            "role": role if (user or not auth.is_enabled) else None,
+            "is_primary": is_primary if (user or not auth.is_enabled) else False,
         }
 
     @app.post("/api/auth/login")
@@ -212,12 +249,14 @@ def create_app(
 
     @app.post("/api/auth/change-password")
     def auth_change_password(body: ChangePasswordRequest, request: Request) -> JSONResponse:
-        if auth.is_enabled and not getattr(request.state, "auth_user", None):
+        actor = getattr(request.state, "auth_user", None)
+        if auth.is_enabled and not actor:
             return JSONResponse({"detail": "Vui lòng đăng nhập trước."}, status_code=401)
         ok, info = auth.change_password(
             current_password=body.current_password,
             new_password=body.new_password,
             new_username=body.new_username,
+            actor_username=actor,
         )
         if not ok:
             return JSONResponse({"detail": info}, status_code=400)
@@ -233,6 +272,53 @@ def create_app(
             secure=request.url.scheme == "https",
         )
         return resp
+
+    def _require_admin(request: Request) -> None:
+        if auth.is_enabled and getattr(request.state, "auth_role", None) != "admin":
+            raise HTTPException(status_code=403, detail="Chỉ tài khoản Quản trị (Admin) mới có quyền quản lý người dùng.")
+
+    @app.get("/api/auth/users")
+    def auth_list_users(request: Request) -> dict[str, Any]:
+        _require_admin(request)
+        return {"users": auth.list_users()}
+
+    @app.post("/api/auth/users")
+    def auth_create_user(body: CreateUserRequest, request: Request) -> JSONResponse:
+        _require_admin(request)
+        ok, info = auth.create_user(
+            username=body.username,
+            password=body.password,
+            role=body.role,
+            note=body.note,
+        )
+        if not ok:
+            return JSONResponse({"detail": str(info)}, status_code=400)
+        return JSONResponse(
+            {"ok": True, "user": info, "users": auth.list_users(), "message": f"Đã tạo tài khoản '{info['username']}'."},
+            status_code=201,
+        )
+
+    @app.patch("/api/auth/users/{username}")
+    def auth_update_user(username: str, body: UpdateUserRequest, request: Request) -> JSONResponse:
+        _require_admin(request)
+        ok, info = auth.update_user(
+            username=username,
+            password=body.password,
+            role=body.role,
+            active=body.active,
+            note=body.note,
+        )
+        if not ok:
+            return JSONResponse({"detail": str(info)}, status_code=400)
+        return JSONResponse({"ok": True, "user": info, "users": auth.list_users()})
+
+    @app.delete("/api/auth/users/{username}")
+    def auth_delete_user(username: str, request: Request) -> JSONResponse:
+        _require_admin(request)
+        ok, msg = auth.delete_user(username)
+        if not ok:
+            return JSONResponse({"detail": msg}, status_code=400)
+        return JSONResponse({"ok": True, "message": msg, "users": auth.list_users()})
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> Any:
