@@ -1998,16 +1998,93 @@ $("btn-refresh").addEventListener("click", async () => {
   }
 });
 
+async function copyTextToClipboard(text) {
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.top = "0";
+  ta.style.left = "-9999px";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (_) {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
 $("btn-copy-prompt").addEventListener("click", async () => {
+  const btn = $("btn-copy-prompt");
+  const origLabel = btn.dataset.origLabel || btn.textContent;
+  btn.dataset.origLabel = origLabel;
+  btn.disabled = true;
+  btn.textContent = "Đang tạo...";
   try {
     const res = await fetch("/api/gemini-prompt");
+    if (res.status === 401) {
+      window.location.replace("/login");
+      return;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    await navigator.clipboard.writeText(data.prompt);
-    showToast("Đã chép prompt đầy đủ cho Gemini vào clipboard.");
+    const promptText = data.prompt || "";
+    if (!promptText) throw new Error("Empty prompt");
+    const copied = await copyTextToClipboard(promptText);
+    if (copied) {
+      btn.textContent = "Đã chép ✓";
+      showToast("Đã chép prompt thị trường & lệnh đang mở cho Gemini vào clipboard.");
+      setTimeout(() => {
+        btn.textContent = origLabel;
+        btn.disabled = false;
+      }, 2200);
+    } else {
+      btn.textContent = origLabel;
+      btn.disabled = false;
+      if ($("prompt-preview-text") && $("prompt-modal")) {
+        $("prompt-preview-text").value = promptText;
+        $("prompt-modal").showModal();
+        $("prompt-preview-text").focus();
+        $("prompt-preview-text").select();
+      }
+      showToast("Trình duyệt chặn tự động chép — hãy nhấn Ctrl+C trong hộp thoại.");
+    }
   } catch (_) {
-    showToast("Không chép được prompt.");
+    btn.textContent = origLabel;
+    btn.disabled = false;
+    showToast("Không tải được prompt Gemini.");
   }
 });
+
+if ($("btn-close-prompt-modal")) {
+  $("btn-close-prompt-modal").addEventListener("click", () => $("prompt-modal").close());
+}
+if ($("btn-cancel-prompt-modal")) {
+  $("btn-cancel-prompt-modal").addEventListener("click", () => $("prompt-modal").close());
+}
+if ($("btn-modal-copy-prompt")) {
+  $("btn-modal-copy-prompt").addEventListener("click", async () => {
+    const ta = $("prompt-preview-text");
+    if (!ta) return;
+    ta.focus();
+    ta.select();
+    const ok = await copyTextToClipboard(ta.value);
+    showToast(ok ? "Đã chép prompt vào clipboard." : "Hãy nhấn Ctrl+C để chép.");
+    if (ok) $("prompt-modal").close();
+  });
+}
 
 $("btn-open-add").addEventListener("click", () => openAddOrderModal(null));
 $("btn-open-add-2").addEventListener("click", () => openAddOrderModal(null));

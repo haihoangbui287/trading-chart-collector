@@ -666,8 +666,28 @@
     </form>
   </dialog>
 
+  <!-- PROMPT PREVIEW FALLBACK MODAL -->
+  <dialog class="modal" id="prompt-modal">
+    <div class="modal-form">
+      <div class="modal-head">
+        <h3>Prompt dữ liệu thị trường cho Gemini</h3>
+        <button type="button" class="icon-btn" id="btn-close-prompt-modal" aria-label="Đóng">✕</button>
+      </div>
+      <div class="form-grid" style="grid-template-columns: 1fr;">
+        <label>
+          <span>Bấm "Chép lại" hoặc nhấn Ctrl+C để dán thẳng sang Gemini</span>
+          <textarea id="prompt-preview-text" rows="12" readonly class="mono" style="width:100%;font-size:12px;line-height:1.45;"></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="btn-cancel-prompt-modal">Đóng</button>
+        <button type="button" class="btn btn-primary" id="btn-modal-copy-prompt">Chép lại</button>
+      </div>
+    </div>
+  </dialog>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=20261217k"></script>
+  <script src="/static/app.js?v=20261218a"></script>
 </body>
 </html>
